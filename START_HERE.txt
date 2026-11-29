@@ -1,0 +1,178 @@
+AIOS DATA COLLECTOR - HOW TO RUN
+==============================
+
+YES: THIS PROJECT INCLUDES A SIMPLE DESKTOP GUI.
+The GUI file is collector_ui.py. You do not need to edit Python code.
+
+1. EXTRACT AND COPY THE PROJECT
+
+Extract Data_Collection_AIOS-updated.zip.
+For real collection, copy the whole extracted Data_Collection_AIOS-main folder
+into Ubuntu, either inside your VM or on a physical Linux computer.
+Run the commands below in the Ubuntu terminal, not Windows PowerShell.
+
+2. INSTALL THE REQUIREMENTS ON UBUNTU
+
+Open Terminal and run:
+
+    sudo apt update
+    sudo apt install -y python3 python3-tk stress-ng fio
+    python3 --version
+
+Python must be version 3.11 or newer. No pip packages are needed.
+
+3. OPEN THE PROJECT FOLDER
+
+In Ubuntu Files, open the extracted Data_Collection_AIOS-main folder,
+right-click an empty area, and choose Open in Terminal if available.
+Alternatively use cd with the actual location, for example:
+
+    cd ~/Downloads/Data_Collection_AIOS-main
+
+The folder may be elsewhere depending on where you extracted or copied it.
+Check that you are in the right folder:
+
+    ls collector_ui.py
+
+4. OPEN THE SIMPLE GUI
+
+    python3 collector_ui.py
+
+A window titled "AIOS - System Data Collector" opens (with a dash in the title).
+Keep the terminal and window open while collection is running.
+
+5. TRY A SMALL REAL COLLECTION FIRST
+
+In the window choose:
+
+    Number of sessions:       1
+    Collection duration:      Custom duration
+    Total sampling duration:  2
+    Duration unit:            minutes
+    Workload condition:       Normal only
+    Resources to exercise:    CPU only
+    Telemetry to record:      Leave all groups checked
+    Output folder:            Choose a NEW folder
+    Simulation test:          UNCHECKED
+
+Click Preview plan to check the settings.
+After the preview finishes, click Start collection.
+Watch the log for progress and the results location.
+
+6. EXAMPLE: FOUR HOURS WITH ALL CONDITIONS AND RESOURCES
+
+    Number of sessions:       12
+    Collection duration:      Custom duration
+    Total sampling duration:  4
+    Duration unit:            hours
+    Workload condition:       Idle, Normal, Pressure checked; Varied unchecked
+    Resources to exercise:    CPU, Memory, IO, Mixed all checked
+    Telemetry to record:      Leave all groups checked
+    Output folder:            Choose a NEW folder
+    Simulation test:          UNCHECKED
+
+This creates 12 sessions of 20 minutes each: one for every selected
+condition/resource combination. Mixed exercises CPU, memory and I/O together.
+Idle adds no generated workload; ordinary background activity continues.
+
+For memory or mixed workloads, read the memory access requirement below first.
+Click Preview plan, then Start collection.
+
+7. EXAMPLE: FULL COLLECTION
+
+Choose Full collection (all sessions), enter the number of sessions, then set
+Minutes per session. For example, 8 sessions x 15 minutes = 2 hours of sampling.
+Select the desired conditions and resources. The selected combinations repeat
+until all requested sessions finish. You must request enough sessions to cover
+every selected condition/resource combination at least once.
+
+Total duration means sampling time. Preparation, startup and saving add extra
+elapsed time. Choose Custom duration and enter your own value in seconds,
+minutes or hours. Four hours above is only an example, not a required duration.
+Full collection finishes all sessions at your chosen minutes per session;
+it does not run indefinitely. Each session needs at least 10 seconds, or
+3 minutes for Varied mode. Total sampling is limited to one year.
+
+8. STOP AND FIND YOUR DATA
+
+Click Stop and save for a controlled stop. Wait for cleanup to finish.
+Do not close the terminal or force-close the application during cleanup.
+
+Open the output folder you selected. Important files:
+
+    collection_results.zip      Packaged results
+    collection_plan.json        Your requested settings
+    collection_state.json       Session results and completion status
+    runs/<session>/system.csv   Summary telemetry
+    runs/<session>/snapshots.jsonl.gz
+                                Detailed CPU/memory/disk/network/process data
+    runs/<session>/metadata.json
+                                Actual measured pressure and workload limits
+
+A stopped session may contain partial data. Each new collection needs a new
+output folder. The simple GUI does not resume a previous collection.
+
+MEMORY AND I/O REQUIREMENTS
+
+CPU-only and idle sessions do not need the memory workload privileges.
+Memory and mixed sessions need systemd, cgroup v2 with the memory controller,
+and noninteractive sudo access for creating and stopping workload scopes.
+
+Check from the same Ubuntu terminal:
+
+    sudo -n true
+
+If this fails, ask the machine administrator to configure the required access
+before unattended memory collection. A temporary sudo password cache can expire
+during a long run; it is not a reliable setup for a four-hour memory campaign.
+
+I/O workloads require at least 5 GiB free on a disk-backed filesystem.
+The temporary workload file defaults to at most 1 GiB and is removed on cleanup.
+Long recordings also need room for saved telemetry, especially process data.
+
+COMMON PROBLEMS
+
+"No module named tkinter":
+    sudo apt install python3-tk
+
+"can't open file collector_ui.py":
+    Change into the extracted project folder before running the command.
+
+"no display name" or a DISPLAY-related error:
+    Open the GUI in an Ubuntu desktop session. For a terminal-only Linux
+    machine, use easy_collect.py commands shown in QUICK_START.md instead.
+
+"Run real collection on Linux":
+    You launched the tool on Windows. Copy it into Ubuntu for real collection.
+    Windows can open the GUI for preview and explicitly selected simulation.
+
+"Choose at least ... sessions":
+    Increase the session count or select fewer condition/resource combinations.
+    Three conditions and four resources require at least 12 sessions.
+
+"This output already contains a collection":
+    Choose a new output folder.
+
+"Low pressure" or near-zero measured PSI:
+    Pressure mode requests real load, but does not guarantee stalls on every
+    computer. Check measured PSI and workload-limit events in metadata.json.
+
+WINDOWS PREVIEW / SIMULATION ONLY
+
+In PowerShell, change into the extracted project folder and run:
+
+    python collector_ui.py
+
+Preview plan works on Windows. For a software test, check Simulation test.
+Simulation creates fake telemetry and does not generate real resource pressure.
+
+WHAT "REAL" MEANS
+
+Workloads consume real CPU, memory and disk resources in the Linux system
+where they run. In a VM, telemetry describes the guest. To measure a physical
+Linux host, run the project on that host. The GUI records all bundled telemetry
+groups by default, rather than PSI alone. It does not capture every possible
+application or operating-system metric.
+
+More detail and terminal examples: QUICK_START.md
+Advanced calibration and training labels: README.md
