@@ -4,10 +4,13 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
+import platform
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -28,6 +31,95 @@ def write_json(path, value):
 
 def stamp():
     return {"monotonic_timestamp_ns": time.monotonic_ns(), "unix_timestamp_ns": time.time_ns()}
+
+
+def inventory_command(command, parse, unavailable):
+    try:
+        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5)
+        return parse(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        unavailable.append(command[0])
+        return None
+
+
+def observed_hardware(unavailable):
+    cpuinfo = system_collector.read_text(Path("/proc/cpuinfo")) or ""
+    model = re.search(r"^model name\s*:\s*(.+)$", cpuinfo, re.MULTILINE)
+    try:
+        memory = read_pairs("/proc/meminfo")
+    except (OSError, ValueError):
+        unavailable.append("/proc/meminfo")
+        memory = {}
+    disks = inventory_command(
+        ["lsblk", "--json", "--bytes", "--nodeps", "--output", "NAME,TYPE,SIZE,ROTA,MODEL"],
+        lambda data: [disk for disk in json.loads(data)["blockdevices"] if disk["type"] == "disk"],
+        unavailable,
+    )
+    return {
+        "architecture": platform.machine(),
+        "kernel_release": platform.release(),
+        "logical_cpus": os.cpu_count(),
+        "cpu_model": model[1] if model else None,
+        "mem_total_kib": memory.get("MemTotal"),
+        "swap_total_kib": memory.get("SwapTotal"),
+        "block_devices": disks,
+    }
+
+
+GUEST_ADDRESS_RANGES = tuple(map(ipaddress.ip_network, (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128",
+)))
+
+
+def guest_address(value):
+    try:
+        address = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return None
+    if address.is_unspecified or any(address in block for block in GUEST_ADDRESS_RANGES):
+        return str(address)
+    return None
+
+
+def interfaces(output):
+    result = []
+    for interface in json.loads(output):
+        addresses = []
+        for record in interface.get("addr_info", []):
+            ip = guest_address(record["local"])
+            if ip is not None:
+                addresses.append({"ip": ip, "prefix_length": record["prefixlen"]})
+        if addresses:
+            result.append({"name": interface["ifname"], "addresses": addresses})
+    return result
+
+
+def listeners(output):
+    result = []
+    for line in output.splitlines():
+        fields = line.split(maxsplit=6)
+        if len(fields) < 6 or fields[0] not in {"tcp", "udp"}:
+            continue
+        endpoint, _, port = fields[4].rpartition(":")
+        address = "*" if endpoint == "*" else guest_address(endpoint.strip("[]"))
+        if address is None or not port.isascii() or not port.isdecimal():
+            continue
+        owners = re.findall(r'\("([\w.+@-]+)",pid=(\d+),', fields[6] if len(fields) == 7 else "")
+        result.append({
+            "protocol": fields[0],
+            "bind_address": address,
+            "port": int(port),
+            "process_names": sorted({name for name, _ in owners}),
+        })
+    return result
+
+
+def guest_network(unavailable):
+    return {
+        **stamp(),
+        "interfaces": inventory_command(["ip", "-j", "address", "show"], interfaces, unavailable),
+        "listeners": inventory_command(["ss", "-H", "-l", "-n", "-t", "-u", "-p"], listeners, unavailable),
+    }
 
 
 def thread_snapshot(collect_snapshot, groups):
@@ -271,6 +363,9 @@ def campaign(config, out):
         "source_revision": cfg["source_revision"], "state": "running", "trials": [],
     }
     manifest_path = out / "manifest.json"
+    unavailable = manifest["inventory_unavailable"] = []
+    manifest["hardware_observed"] = observed_hardware(unavailable)
+    manifest["guest_network"] = guest_network(unavailable)
     write_json(manifest_path, manifest)
     snapshot = system_collector.snapshot
     system_collector.snapshot = lambda groups: thread_snapshot(snapshot, groups)
