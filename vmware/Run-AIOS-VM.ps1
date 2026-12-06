@@ -1,10 +1,11 @@
 #Requires -Version 7.2
 [CmdletBinding(DefaultParameterSetName = 'Collect')]
 param(
-    [Parameter(Mandatory, ParameterSetName = 'Collect')][string]$IsoPath,
+    [Parameter(ParameterSetName = 'Collect')][string]$IsoPath,
     [Parameter(Mandatory, ParameterSetName = 'Publish')][string]$PublishRun,
     [Parameter(ParameterSetName = 'Collect')][string]$RunRoot = (Join-Path $env:LOCALAPPDATA 'AIOS-VMware'),
     [Parameter(ParameterSetName = 'Collect')][string]$VMwareDirectory = "${env:ProgramFiles(x86)}\VMware\VMware Workstation",
+    [Parameter(ParameterSetName = 'Collect')][string]$WslDistribution,
     [Parameter(ParameterSetName = 'Collect')][ValidateSet('none','cpu','memory','io')][string[]]$Resources = @('none','cpu','memory','io'),
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,10)][int]$Repeats = 1,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,300)][int]$BaselineSeconds = 30,
@@ -13,12 +14,15 @@ param(
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,300)][int]$RecoverySeconds = 25,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(10,180)][int]$InstallTimeoutMinutes = 75,
     [Parameter(ParameterSetName = 'Collect')][int]$Seed = (Get-Random),
+    [Parameter(ParameterSetName = 'Collect')][switch]$CheckSetup,
+    [Parameter(ParameterSetName = 'Collect')][switch]$SmokeTest,
     [Parameter(ParameterSetName = 'Collect')][switch]$LocalOnly,
     [Parameter(ParameterSetName = 'Collect')][switch]$ShowVM
 )
 
 $ErrorActionPreference = 'Stop'
 $remote = 'https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git'
+$dataBranch = 'aios-data'
 
 function Invoke-Tool {
     param(
@@ -45,7 +49,7 @@ function Invoke-Tool {
         if (!$process.WaitForExit($Timeout * 1000)) {
             # Stop only the command client. VMware power is managed separately.
             $process.Kill()
-            if ($AllowFailure) { return @{ Code = -1; Out = '' } }
+            if ($AllowFailure) { return @{ Code = -1; Out = ''; Err = "Timed out after $Timeout seconds" } }
             throw "$(Split-Path -Leaf $Exe) timed out after $Timeout seconds."
         }
         $out = $stdout.GetAwaiter().GetResult().Trim()
@@ -54,7 +58,7 @@ function Invoke-Tool {
             $details = if ($QuietErrors) { 'See the VMware console for guest status.' } else { "$out $err".Trim() }
             throw "$(Split-Path -Leaf $Exe) exited with code $($process.ExitCode). $details"
         }
-        return @{ Code = $process.ExitCode; Out = $out }
+        return @{ Code = $process.ExitCode; Out = $out; Err = $err }
     } finally {
         $process.Dispose()
     }
@@ -70,30 +74,61 @@ function Publish-Run([string]$Data) {
     if ($manifest.run_id -cnotmatch '^\d{8}t\d{6}z-[a-f0-9]{12}$' -or !$manifest.trials.Count) {
         throw 'The manifest has no publishable campaign.'
     }
-    $branch = "aios-data-$($manifest.run_id)"
     $repo = Join-Path $Data ('.publish-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $repo | Out-Null
     try {
-        Copy-Item -LiteralPath (Join-Path $Data 'manifest.json') -Destination $repo
+        $runPath = "runs/$($manifest.run_id)"
+        $bundle = Join-Path $repo $runPath
+        New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $Data 'manifest.json') -Destination $bundle
         foreach ($trial in $manifest.trials) {
             if ($trial.archive -cnotmatch '^trial-\d{3}\.zip$') { throw 'Invalid archive filename in manifest.' }
             $path = Join-Path $Data $trial.archive
             if ((Get-Item -LiteralPath $path).Length -gt 95MB) { throw "Archive exceeds 95 MiB: $path" }
             if ((Get-FileHash -LiteralPath $path).Hash -ne $trial.sha256) { throw "Archive checksum mismatch: $path" }
-            Copy-Item -LiteralPath $path -Destination $repo
+            Copy-Item -LiteralPath $path -Destination $bundle
         }
-        Invoke-Tool $git @('-C',$repo,'init','--quiet') | Out-Null
-        Invoke-Tool $git @('-C',$repo,'add','--','manifest.json','trial-*.zip') | Out-Null
-        Invoke-Tool $git @('-C',$repo,'-c','user.name=AIOS Data Collector','-c','user.email=aios-collector@users.noreply.github.com','-c','commit.gpgSign=false','commit','--quiet','-m',"Collect $($manifest.run_id)") | Out-Null
-        $existing = Invoke-Tool $git @('ls-remote','--heads',$remote,"refs/heads/$branch")
-        if ($existing.Out) {
-            Invoke-Tool $git @('-C',$repo,'fetch','--quiet','--depth=1',$remote,"refs/heads/$branch") -Timeout 600 | Out-Null
-            $diff = Invoke-Tool $git @('-C',$repo,'diff','--quiet','HEAD','FETCH_HEAD') -AllowFailure
-            if ($diff.Code -ne 0) { throw "The GitHub branch $branch already contains different data." }
-        } else {
-            Invoke-Tool $git @('-C',$repo,'push',$remote,"HEAD:refs/heads/$branch") -Timeout 900 | Out-Null
+        Invoke-Tool $git @('-C',$repo,'init','--quiet','--template=') | Out-Null
+        Invoke-Tool $git @('-C',$repo,'remote','add','origin',$remote) | Out-Null
+        Invoke-Tool $git @('-C',$repo,'config','remote.origin.promisor','true') | Out-Null
+        Invoke-Tool $git @('-C',$repo,'config','remote.origin.partialclonefilter','blob:none') | Out-Null
+        $ref = "refs/heads/$dataBranch"
+        $identity = @('-C',$repo,'-c','user.name=AIOS Data Collector','-c',
+                      'user.email=aios-collector@users.noreply.github.com','-c','commit.gpgSign=false')
+        for ($attempt = 1; $attempt -le 4; $attempt++) {
+            $existing = Invoke-Tool $git @('-C',$repo,'ls-remote','--heads','origin',$ref)
+            $parent = @()
+            if ($existing.Out) {
+                # Import the current tree into the index without checking out historical archives.
+                Invoke-Tool $git @('-C',$repo,'fetch','--quiet','--depth=1','--filter=blob:none','origin',$ref) -Timeout 600 | Out-Null
+                $base = (Invoke-Tool $git @('-C',$repo,'rev-parse','FETCH_HEAD')).Out
+                Invoke-Tool $git @('-C',$repo,'read-tree',$base) | Out-Null
+                $parent = @('-p',$base)
+            } else {
+                Invoke-Tool $git @('-C',$repo,'read-tree','--empty') | Out-Null
+            }
+            # Replacing the index entries for this run makes repeated publishes comparable
+            # while preserving every other campaign path verbatim.
+            Invoke-Tool $git @('-C',$repo,'rm','--cached','-r','-f','--ignore-unmatch','--',$runPath) | Out-Null
+            Invoke-Tool $git @('-C',$repo,'add','--force','--',$runPath) | Out-Null
+            $tree = (Invoke-Tool $git @('-C',$repo,'write-tree')).Out
+            if ($parent.Count) {
+                $previousTree = (Invoke-Tool $git @('-C',$repo,'rev-parse',"${base}^{tree}")).Out
+                if ($tree -eq $previousTree) { break }
+                $prior = (Invoke-Tool $git @('-C',$repo,'ls-tree',$base,'--',$runPath)).Out
+                if ($prior) { throw "This run already exists in $dataBranch with different data." }
+            }
+            $commit = (Invoke-Tool $git ($identity + @('commit-tree',$tree) + $parent +
+                       @('-m',"Collect $($manifest.run_id)"))).Out
+            $push = Invoke-Tool $git @('-C',$repo,'push','--porcelain','origin',"${commit}:$ref") -Timeout 900 -AllowFailure
+            if ($push.Code -eq 0) { break }
+            $updated = Invoke-Tool $git @('-C',$repo,'ls-remote','--heads','origin',$ref)
+            if ($updated.Out -eq $existing.Out -or $attempt -eq 4) {
+                throw "GitHub upload failed. Check push access or retry with -PublishRun. $($push.Out) $($push.Err)"
+            }
+            Start-Sleep -Milliseconds (Get-Random -Minimum 250 -Maximum 1250)
         }
-        Write-Host "Published https://github.com/Ammar-M-Eid/Data_Collection_AIOS/tree/$branch"
+        Write-Host "Published https://github.com/Ammar-M-Eid/Data_Collection_AIOS/tree/$dataBranch/$runPath"
     } finally {
         if ((Split-Path -Parent $repo) -eq $Data -and (Split-Path -Leaf $repo) -match '^\.publish-[a-f0-9]{32}$') {
             Remove-Item -LiteralPath $repo -Recurse -Force
@@ -106,6 +141,26 @@ if ($PSCmdlet.ParameterSetName -eq 'Publish') {
     return
 }
 
+if ($SmokeTest) {
+    if (!$PSBoundParameters.ContainsKey('Resources')) { $Resources = @('cpu') }
+    if (!$PSBoundParameters.ContainsKey('BaselineSeconds')) { $BaselineSeconds = 8 }
+    if (!$PSBoundParameters.ContainsKey('LeadSeconds')) { $LeadSeconds = 8 }
+    if (!$PSBoundParameters.ContainsKey('ObserveSeconds')) { $ObserveSeconds = 8 }
+    if (!$PSBoundParameters.ContainsKey('RecoverySeconds')) { $RecoverySeconds = 8 }
+    $LocalOnly = $true
+    $ShowVM = $true
+}
+if (!$IsoPath) {
+    $isoName = 'ubuntu-26.10-desktop-amd64.iso'
+    $folders = @((Get-Location).Path, (Split-Path -Parent $PSScriptRoot), (Join-Path $env:USERPROFILE 'Downloads'))
+    $candidates = @($folders | ForEach-Object { Join-Path $_ $isoName } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Select-Object -Unique)
+    if ($candidates.Count -ne 1) {
+        throw "Found $($candidates.Count) matching Ubuntu ISOs in the current folder, repository root, and Downloads. Pass -IsoPath with the file to use."
+    }
+    $IsoPath = $candidates[0]
+}
 $iso = (Resolve-Path -LiteralPath $IsoPath).Path
 if (!(Test-Path -LiteralPath $iso -PathType Leaf) -or [IO.Path]::GetExtension($iso) -ne '.iso') {
     throw 'Supply the Ubuntu Desktop amd64 ISO file.'
@@ -120,13 +175,18 @@ foreach ($file in @($vmrun, $vdisk)) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "VMware tool not found: $file" }
 }
 $wsl = (Get-Command wsl.exe).Source
+$wslArgs = @(if ($WslDistribution) { '--distribution'; $WslDistribution }; '--exec')
 $git = (Get-Command git.exe).Source
 $base = Split-Path -Parent $PSScriptRoot
 $revision = (Invoke-Tool $git @('-C',$base,'rev-parse','HEAD')).Out
-Invoke-Tool $wsl @('--exec','xorriso','-version') | Out-Null
-Invoke-Tool $wsl @('--exec','openssl','version') | Out-Null
+try {
+    Invoke-Tool $wsl ($wslArgs + @('xorriso','-version')) | Out-Null
+    Invoke-Tool $wsl ($wslArgs + @('openssl','version')) | Out-Null
+} catch {
+    throw "WSL needs a working Ubuntu distribution with xorriso and openssl. Install them with sudo apt install -y xorriso openssl. Use -WslDistribution if Ubuntu is not the default. $_"
+}
 function Linux-Path([string]$Path) {
-    (Invoke-Tool $wsl @('--exec','wslpath','-a','-u',$Path)).Out
+    (Invoke-Tool $wsl ($wslArgs + @('wslpath','-a','-u',$Path))).Out
 }
 
 $computer = Get-CimInstance Win32_ComputerSystem
@@ -145,6 +205,13 @@ $hardware = @{
     vcpus = $rng.Next(2, $cpuCap + 1)
     ram_gib = $rng.Next(4, $ramCap + 1)
     disk_gib = $diskChoices[$rng.Next($diskChoices.Count)]
+}
+if ($CheckSetup) {
+    $isoLinux = Linux-Path $iso
+    Invoke-Tool $wsl ($wslArgs + @('xorriso','-abort_on','FAILURE','-indev',$isoLinux,'-ls','/casper/vmlinuz','/casper/initrd','--')) -Timeout 120 | Out-Null
+    Invoke-Tool $vmrun @('-T','ws','list') | Out-Null
+    Write-Host "Setup passed. Planned VM: $($hardware.vcpus) vCPUs, $($hardware.ram_gib) GiB RAM, $($hardware.disk_gib) GiB disk."
+    return
 }
 $id = [DateTime]::UtcNow.ToString("yyyyMMdd't'HHmmss'z'") + '-' + [guid]::NewGuid().ToString('N').Substring(0,12)
 $run = Join-Path $root $id
@@ -177,7 +244,7 @@ foreach ($name in @('system_collector.py','validate_system_data.py','workloads.p
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'guest.py') -Destination $payload
 $runBudget = $resources.Count * $Repeats * 3 * ($BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds + 100) + 120
 $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
-$hash = (Invoke-Tool $wsl @('--exec','openssl','passwd','-6','-stdin') -InputText $password).Out
+$hash = (Invoke-Tool $wsl ($wslArgs + @('openssl','passwd','-6','-stdin')) -InputText $password).Out
 if (!$hash.StartsWith('$6$')) { throw 'Could not generate an Ubuntu guest password hash.' }
 $yaml = Join-Path $stage 'autoinstall.yaml'
 Write-LF $yaml @"
@@ -282,13 +349,13 @@ try {
     Write-Host 'Preparing the VM installer from the supplied ISO.'
     $sourceIso = Linux-Path $iso
     $targetIso = Linux-Path $modified
-    Invoke-Tool $wsl @('--exec','xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-ls','/casper/vmlinuz','/casper/initrd','--') -Timeout 120 | Out-Null
-    Invoke-Tool $wsl @(
-        '--exec','xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-outdev',$targetIso,
+    Invoke-Tool $wsl ($wslArgs + @('xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-ls','/casper/vmlinuz','/casper/initrd','--')) -Timeout 120 | Out-Null
+    Invoke-Tool $wsl ($wslArgs + @(
+        'xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-outdev',$targetIso,
         '-overwrite','on','-map',(Linux-Path $grub),'/boot/grub/grub.cfg',
         '-map',(Linux-Path $yaml),'/autoinstall.yaml','-map',(Linux-Path $payload),'/aios',
         '-boot_image','any','replay','-commit','-end'
-    ) -Timeout 1800 | Out-Null
+    )) -Timeout 1800 | Out-Null
     Invoke-Tool $vdisk @('-c','-s',"$($hardware.disk_gib)GB",'-a','lsilogic','-t','0',$vmdk) -Timeout 180 | Out-Null
     Write-VMX $true
     Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 | Out-Null
