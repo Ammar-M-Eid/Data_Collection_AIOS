@@ -266,6 +266,7 @@ autoinstall:
       name: direct
   packages:
     - open-vm-tools
+    - iproute2
     - stress-ng
     - fio
   shutdown: poweroff
@@ -278,7 +279,8 @@ autoinstall:
 Write-LF (Join-Path $payload 'aios-collector.service') @"
 [Unit]
 Description=AIOS VMware collection
-After=network.target open-vm-tools.service
+Wants=network-online.target
+After=network-online.target open-vm-tools.service
 ConditionPathExists=!/var/lib/aios-campaign/manifest.json
 
 [Service]
