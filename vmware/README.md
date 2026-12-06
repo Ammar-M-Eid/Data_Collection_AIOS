@@ -1,0 +1,58 @@
+# AIOS VMware data collection
+
+Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu from your Desktop ISO, records the guest during a randomized campaign, and uploads the resulting dataset to your fork.
+
+## One-time setup
+
+- Install VMware Workstation Pro 17 or newer, PowerShell 7.2 or newer, and Git for Windows. Enable hardware virtualization on the host.
+- Install an Ubuntu WSL distribution if needed. In that distribution, run `sudo apt update && sudo apt install -y xorriso openssl`. Windows uses WSL only to build the installer ISO.
+- Keep `ubuntu-26.10-desktop-amd64.iso` on a local Windows disk. The VM needs internet access through VMware NAT to install its packages.
+- For uploads, authenticate Git for Windows to GitHub and use an account with push access to `Ammar-M-Eid/Data_Collection_AIOS`. The fork is public. Use `-LocalOnly` for a private local run.
+
+## Run from PowerShell 7
+
+```powershell
+git clone --branch vmware-aios-collection --single-branch https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git
+Set-Location Data_Collection_AIOS
+Set-ExecutionPolicy -Scope Process Bypass
+.\vmware\Run-AIOS-VM.ps1 -IsoPath 'D:\ISOs\ubuntu-26.10-desktop-amd64.iso'
+```
+
+For a first smoke test, show the VMware console, use CPU only, shorten observation, and keep the output local.
+
+```powershell
+.\vmware\Run-AIOS-VM.ps1 -IsoPath 'D:\ISOs\ubuntu-26.10-desktop-amd64.iso' `
+  -Resources cpu -BaselineSeconds 8 -LeadSeconds 8 -ObserveSeconds 8 -RecoverySeconds 8 `
+  -LocalOnly -ShowVM
+```
+
+The smoke test runs three trials after installation. The normal configuration runs 12 trials, about 24 minutes of sampling plus Ubuntu installation, boot, transfers, and upload. Use `-Repeats 2` for more trials, `-Seed 123` to reproduce the random choices on hosts with the same hardware limits, and `-RunRoot 'D:\AIOS-VMware'` to use another local drive. By default the run lives under `%LOCALAPPDATA%\AIOS-VMware`. The launcher caps the VM at half of host logical CPUs (up to 8), half of installed RAM (up to 12 GiB), and leaves a 3 GiB free-memory reserve at launch. It chooses a 32, 40, or 48 GiB sparse disk based on available space. The generated `VM-ONLY-autoinstall.iso` automatically partitions its target disk. Use it only in the newly created VM.
+
+Each run gets its own GitHub branch named `aios-data-<run-id>`. Find them with `git ls-remote --heads origin "refs/heads/aios-data-*"`. If upload fails, verify Git authentication and retry the existing data without running VMware again.
+
+```powershell
+.\vmware\Run-AIOS-VM.ps1 -PublishRun 'D:\AIOS-VMware\<run-id>\data'
+```
+
+Campaign files stay in the run directory. If Ubuntu installation stalls, open the generated `AIOS.vmx` in VMware Workstation and check the installer console. If a VM loses responsiveness before completing a trial, the Windows host retains all archives it already downloaded and reports a timeout. The manifest may still say `running` for a run interrupted before completion.
+
+## What the measurements mean
+
+The experiment crosses the same three lock conditions with no injected load, CPU load, bounded memory pressure, and direct disk I/O. It shuffles the combinations for each run and jitters the timing before the workload and probe. A trial records a quiet baseline, workload lead-in, a lock observation window, and recovery. Condition labels are grounded in the probe's actual lock events.
+
+| Condition | Evidence |
+| --- | --- |
+| Control | Both workers finish without waiting on another worker's lock. |
+| Lock stall | One worker observes an occupied lock and later acquires it when the holder releases it. |
+| Application deadlock | Two threads each own a lock and each waits for the other's lock. The watchdog ends the experiment by terminating the probe subprocess. |
+
+A resource workload may produce a low PSI signal. The manifest lists the trial's collection status and `labels.json` records measured PSI peaks. The 1% single-interval PSI marker is a quality tag for this runner. Use the repo's separate calibration workflow for sustained PSI thresholds or forecasting targets. The confirmed lock cycle is at the application level. Its guest kernel remains available to the collector.
+
+Every trial archive contains:
+
+- `telemetry/system_*.csv` with roughly 1 Hz CPU, memory, disk, and PSI samples, plus a matching metadata file.
+- `telemetry/system_*.snapshots.jsonl.gz` with raw snapshots, including process and thread counters and wait channels where Linux exposes them.
+- `labels.json` with phase boundaries, lock evidence, recovery, data quality, and the trial's outcome. The `probe_*.json` files contain additional probe evidence.
+- `workload.log` with benchmark and probe diagnostics.
+
+`manifest.json` holds the run ID, a pseudonymous machine ID tied to the run root, guest sizing, seed, repository revision, trial statuses, and SHA-256 checksums. Keep the same run root on each PC so the machine ID stays stable for training splits. Align labels to telemetry using `monotonic_timestamp_ns` within the trial. Keep the manifest, condition names, probe evidence, and injected-process identifiers out of model inputs. Split whole machines or runs across training and evaluation. Include pressure-only, idle deadlock, and recovering lock stalls when evaluating false alarms. For forecasting, treat the first confirmed wait edge or cycle timestamp as the event onset and censor windows that cross an incomplete or end-of-trial boundary.
