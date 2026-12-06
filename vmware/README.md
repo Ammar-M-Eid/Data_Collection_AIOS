@@ -1,6 +1,6 @@
 # AIOS VMware data collection
 
-Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu from your Desktop ISO, records the guest during a randomized campaign, and uploads the resulting dataset to your fork.
+Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu from your Desktop ISO, records the guest during a randomized campaign, and uploads the resulting dataset to Ammar's fork.
 
 ## One-time setup
 
@@ -12,23 +12,23 @@ Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu
 ## Run from PowerShell 7
 
 ```powershell
-git clone --branch vmware-aios-collection --single-branch https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git
+git clone --single-branch https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git
 Set-Location Data_Collection_AIOS
 Set-ExecutionPolicy -Scope Process Bypass
-.\vmware\Run-AIOS-VM.ps1 -IsoPath 'D:\ISOs\ubuntu-26.10-desktop-amd64.iso'
+.\vmware\Run-AIOS-VM.ps1 -CheckSetup
+.\vmware\Run-AIOS-VM.ps1 -SmokeTest
+.\vmware\Run-AIOS-VM.ps1
 ```
 
-For a first smoke test, show the VMware console, use CPU only, shorten observation, and keep the output local.
+`-CheckSetup` checks the host tools, resources, and ISO without creating a VM. `-SmokeTest` runs three short CPU trials, shows the VMware console, and saves data locally. The launcher searches for the ISO in the current folder, the repository root, and Downloads. To use a different location or a specific WSL distribution, pass the path or distribution name.
 
 ```powershell
-.\vmware\Run-AIOS-VM.ps1 -IsoPath 'D:\ISOs\ubuntu-26.10-desktop-amd64.iso' `
-  -Resources cpu -BaselineSeconds 8 -LeadSeconds 8 -ObserveSeconds 8 -RecoverySeconds 8 `
-  -LocalOnly -ShowVM
+.\vmware\Run-AIOS-VM.ps1 -IsoPath 'D:\ISOs\ubuntu-26.10-desktop-amd64.iso' -WslDistribution Ubuntu
 ```
 
 The smoke test runs three trials after installation. The normal configuration runs 12 trials, about 24 minutes of sampling plus Ubuntu installation, boot, transfers, and upload. Use `-Repeats 2` for more trials, `-Seed 123` to reproduce the random choices on hosts with the same hardware limits, and `-RunRoot 'D:\AIOS-VMware'` to use another local drive. By default the run lives under `%LOCALAPPDATA%\AIOS-VMware`. The launcher caps the VM at half of host logical CPUs (up to 8), half of installed RAM (up to 12 GiB), and leaves a 3 GiB free-memory reserve at launch. It chooses a 32, 40, or 48 GiB sparse disk based on available space. The generated `VM-ONLY-autoinstall.iso` automatically partitions its target disk. Use it only in the newly created VM.
 
-Each run gets its own GitHub branch named `aios-data-<run-id>`. Find them with `git ls-remote --heads origin "refs/heads/aios-data-*"`. If upload fails, verify Git authentication and retry the existing data without running VMware again.
+The launcher creates the shared [`aios-data` branch](https://github.com/Ammar-M-Eid/Data_Collection_AIOS/tree/aios-data/runs) on the first successful upload. Each campaign gets a folder under `runs/<run-id>`. Uploads append their own campaign folders and retry when another PC publishes first. If GitHub upload fails, verify Git authentication and retry the existing data without running VMware again.
 
 ```powershell
 .\vmware\Run-AIOS-VM.ps1 -PublishRun 'D:\AIOS-VMware\<run-id>\data'
