@@ -4,6 +4,7 @@ This synthetic sample follows the VMware collector’s output format. It shows o
 
 - [Telemetry CSV](system.csv) contains 25 samples at 1 Hz.
 - [Trial labels](labels.json) record the phase boundaries and the two threads’ lock-wait cycle.
+- [Run metadata example](manifest.example.json) shows the configured and observed VM specs, the guest’s private interface IP, and TCP/UDP listening endpoints. This is an excerpt from the run-level manifest.
 
 ## Read the trial
 
