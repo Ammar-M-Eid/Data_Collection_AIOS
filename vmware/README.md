@@ -38,7 +38,7 @@ Campaign files stay in the run directory. If Ubuntu installation stalls, open th
 
 ## What the measurements mean
 
-Open the [sample deadlock trial](examples/deadlock-trial/) for an example telemetry CSV, matching labels, and a walkthrough of how to align them for training.
+Open the [sample deadlock trial](examples/deadlock-trial/) for an example telemetry CSV, matching labels, guest hardware and service endpoints, and a walkthrough of how to align them for training.
 
 The experiment crosses the same three lock conditions with no injected load, CPU load, bounded memory pressure, and direct disk I/O. It shuffles the combinations for each run and jitters the timing before the workload and probe. A trial records a quiet baseline, workload lead-in, a lock observation window, and recovery. Condition labels are grounded in the probe's actual lock events.
 
@@ -57,4 +57,21 @@ Every trial archive contains:
 - `labels.json` with phase boundaries, lock evidence, recovery, data quality, and the trial's outcome. The `probe_*.json` files contain additional probe evidence.
 - `workload.log` with benchmark and probe diagnostics.
 
-`manifest.json` holds the run ID, a pseudonymous machine ID tied to the run root, guest sizing, seed, repository revision, trial statuses, and SHA-256 checksums. Keep the same run root on each PC so the machine ID stays stable for training splits. Align labels to telemetry using `monotonic_timestamp_ns` within the trial. Keep the manifest, condition names, probe evidence, and injected-process identifiers out of model inputs. Split whole machines or runs across training and evaluation. Include pressure-only, idle deadlock, and recovering lock stalls when evaluating false alarms. For forecasting, treat the first confirmed wait edge or cycle timestamp as the event onset and censor windows that cross an incomplete or end-of-trial boundary.
+`manifest.json` holds the run ID, a pseudonymous machine ID tied to the run root, guest sizing, seed, repository revision, trial statuses, and SHA-256 checksums. It also includes these inventory fields:
+
+| Field | Contents |
+| --- | --- |
+| `hardware` | VMware allocation requested by the launcher in vCPUs and GiB. |
+| `hardware_observed` | Guest-visible CPU model and count, architecture, kernel, usable RAM and swap in KiB, and disks with capacity in bytes. |
+| `guest_network` | Campaign-start inventory of private IPv4 and loopback interface addresses and locally bound TCP/UDP endpoints, including port and process name when available. Wildcard listeners use `*`, `0.0.0.0`, or `::`. |
+| `inventory_unavailable` | Commands or sources that could not be read. A missing inventory result is recorded as `null`. |
+
+Network inventory is confined to the disposable Ubuntu guest. Only RFC 1918 IPv4 and loopback addresses are recorded, along with wildcard bindings. The inventory omits host addresses, public or other non-loopback IPv6 addresses, MAC addresses, and remote peers. A bound endpoint identifies a listener inside the guest. Its presence gives no information about access through VMware NAT.
+
+Keep the same run root on each PC so the machine ID stays stable for training splits. Align labels to telemetry using `monotonic_timestamp_ns` within the trial. Keep the manifest, condition names, probe evidence, and injected-process identifiers out of model inputs. Split whole machines or runs across training and evaluation. Include pressure-only, idle deadlock, and recovering lock stalls when evaluating false alarms. For forecasting, treat the first confirmed wait edge or cycle timestamp as the event onset and censor windows that cross an incomplete or end-of-trial boundary.
+
+## Data to add before training
+
+- **First, collect real runs on several PCs.** Repeat the full pressure and lock-condition matrix across hardware profiles. Check that each resource produces enough sustained PSI above its calibrated threshold, with quiet and pressure-only controls. Keep complete runs from each held-out PC together for evaluation.
+- **For real application stall detection, record a progress signal.** Add timestamped request completions, queue depth, or heartbeat gaps from representative workloads. Compare healthy progress, transient stalls, and confirmed cycles. Guest CPU PSI measures scheduler contention and can rise in both healthy and deadlocked trials.
+- **For deadlock forecasting, capture causal lead-up.** Add timing and ordering of lock acquisitions and waits seen before the cycle, and vary how quickly cycles develop. The controlled probe can create a cycle within milliseconds. A 1 Hz sample and scheduled launch time are insufficient evidence of a detectable 5-second precursor. Use assigned specs for run grouping and generalization checks. Keep IPs, ports, process IDs, and probe evidence out of training features.
