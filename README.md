@@ -2,12 +2,16 @@
 
 **First time running this project? Open [START_HERE.txt](START_HERE.txt) for step-by-step setup and GUI instructions.**
 
-## Clone and launch the GUI
+## Windows VMware collection
 
-On another device, clone the `new-branch` branch explicitly:
+Use the [VMware setup guide](vmware/README.md) to create a VM from your Ubuntu Desktop ISO, run labeled pressure and lock experiments, and publish the output to Ammar's fork. The launcher creates the shared `aios-data` branch on the first successful upload.
+
+## Clone and launch the Ubuntu GUI
+
+Clone Ammar's fork:
 
 ```bash
-git clone --branch new-branch --single-branch https://github.com/hanyzead123/Data_Collection_AIOS.git
+git clone --single-branch https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git
 cd Data_Collection_AIOS
 ```
 
@@ -32,12 +36,12 @@ Choose your workload conditions, resources and telemetry, then click **Preview p
 
 For terminal use, supply your own total using `--minutes VALUE` or `--hours VALUE` to `easy_collect.py`. For full collection, omit both total-duration flags and supply `--sessions COUNT --session-minutes VALUE`. See [QUICK_START.md](QUICK_START.md) for examples.
 
-If the repository is already cloned, run these commands inside its folder to switch to and update `new-branch`:
+If you already cloned Ammar's fork, update `main` from the repository directory:
 
 ```bash
 git fetch origin
-git switch new-branch
-git pull --ff-only origin new-branch
+git switch main
+git pull --ff-only origin main
 ```
 
 Keep any local work committed or stashed before switching branches. The clone command selects the named branch and downloads its latest committed state; it does not automatically select whichever branch was updated most recently.
