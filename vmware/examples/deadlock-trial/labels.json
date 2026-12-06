@@ -1,0 +1,80 @@
+{
+  "resource": "cpu",
+  "condition": "deadlock",
+  "status": "complete",
+  "events": {
+    "baseline_start": {
+      "monotonic_timestamp_ns": 100150000000,
+      "unix_timestamp_ns": 1796551200150000000
+    },
+    "load_start": {
+      "monotonic_timestamp_ns": 105380000000,
+      "unix_timestamp_ns": 1796551205380000000
+    },
+    "probe_observed": {
+      "monotonic_timestamp_ns": 111310000000,
+      "unix_timestamp_ns": 1796551211310000000,
+      "condition": "deadlock",
+      "pid": 4200,
+      "tids": [
+        4201,
+        4202
+      ],
+      "failed_nonblocking_acquires": [
+        {
+          "monotonic_timestamp_ns": 111302000000,
+          "unix_timestamp_ns": 1796551211302000000
+        },
+        {
+          "monotonic_timestamp_ns": 111300000000,
+          "unix_timestamp_ns": 1796551211300000000
+        }
+      ],
+      "wait_edges": [
+        [
+          4201,
+          4202
+        ],
+        [
+          4202,
+          4201
+        ]
+      ]
+    },
+    "deadlock_termination_requested": {
+      "monotonic_timestamp_ns": 116540000000,
+      "unix_timestamp_ns": 1796551216540000000
+    },
+    "probe_terminated": {
+      "monotonic_timestamp_ns": 116560000000,
+      "unix_timestamp_ns": 1796551216560000000
+    },
+    "load_end": {
+      "monotonic_timestamp_ns": 117110000000,
+      "unix_timestamp_ns": 1796551217110000000
+    },
+    "recovery_start": {
+      "monotonic_timestamp_ns": 117110000000,
+      "unix_timestamp_ns": 1796551217110000000
+    },
+    "recovery_end": {
+      "monotonic_timestamp_ns": 124340000000,
+      "unix_timestamp_ns": 1796551224340000000
+    }
+  },
+  "quality": {
+    "rows": 25,
+    "gaps_over_1_5_seconds": 0,
+    "psi_counters": [
+      "cpu_psi_some_total_us",
+      "memory_psi_some_total_us",
+      "io_psi_some_total_us"
+    ],
+    "loaded_peak_psi_some_pct": {
+      "cpu": 46.1,
+      "memory": 0,
+      "io": 0.01
+    }
+  },
+  "pressure_signal": "observed"
+}
