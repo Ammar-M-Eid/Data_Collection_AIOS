@@ -1,0 +1,71 @@
+{
+  "hardware": {
+    "vcpus": 4,
+    "ram_gib": 6,
+    "disk_gib": 40
+  },
+  "hardware_observed": {
+    "architecture": "x86_64",
+    "kernel_release": "7.1.0-10-generic",
+    "logical_cpus": 4,
+    "cpu_model": "Example guest CPU",
+    "mem_total_kib": 6118400,
+    "swap_total_kib": 2097148,
+    "block_devices": [
+      {
+        "name": "sda",
+        "type": "disk",
+        "size": 42949672960,
+        "rota": true,
+        "model": "VMware Virtual SATA Hard Drive"
+      }
+    ]
+  },
+  "guest_network": {
+    "monotonic_timestamp_ns": 99100000000,
+    "unix_timestamp_ns": 1796551199100000000,
+    "interfaces": [
+      {
+        "name": "lo",
+        "addresses": [
+          {
+            "ip": "127.0.0.1",
+            "prefix_length": 8
+          },
+          {
+            "ip": "::1",
+            "prefix_length": 128
+          }
+        ]
+      },
+      {
+        "name": "ens33",
+        "addresses": [
+          {
+            "ip": "192.168.192.130",
+            "prefix_length": 24
+          }
+        ]
+      }
+    ],
+    "listeners": [
+      {
+        "protocol": "udp",
+        "bind_address": "127.0.0.53",
+        "port": 53,
+        "process_names": [
+          "systemd-resolve"
+        ]
+      },
+      {
+        "protocol": "tcp",
+        "bind_address": "127.0.0.53",
+        "port": 53,
+        "process_names": [
+          "systemd-resolve"
+        ]
+      }
+    ]
+  },
+  "inventory_unavailable": []
+}
