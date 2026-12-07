@@ -1,8 +1,28 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string]$RunRoot, [switch]$LocalOnly)
+param(
+    [string]$RunRoot,
+    [ValidateRange(1,20)][int]$TrialMinutes,
+    [string]$ResourceList,
+    [ValidateRange(1,10)][int]$Repeats,
+    [ValidateRange(2,12)][int]$GuestRamGiB,
+    [ValidateRange(2,8)][int]$GuestVcpus,
+    [ValidateRange(1.5,6)][double]$HostReserveGiB,
+    [switch]$LocalOnly,
+    [switch]$Configure
+)
 
 $ErrorActionPreference = 'Stop'
+
+function Read-WholeNumber([string]$Label, [int]$Default, [int]$Min, [int]$Max) {
+    while ($true) {
+        $value = Read-Host "$Label [$Default]"
+        if ([string]::IsNullOrWhiteSpace($value)) { return $Default }
+        $parsed = 0
+        if ([int]::TryParse($value, [ref]$parsed) -and $parsed -ge $Min -and $parsed -le $Max) { return $parsed }
+        Write-Host "Enter a whole number from $Min through $Max."
+    }
+}
 
 function Find-Exe($name, $fallback) {
     $app = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -54,6 +74,19 @@ $spec = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'template\template.jso
 if ($spec.schema -ne 1 -or $spec.disk_gib -notin @(32,40,48) -or $spec.source_revision -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') {
     throw 'The USB template manifest is invalid.'
 }
+if (!$HostReserveGiB) {
+    $HostReserveGiB = if ($spec.default_host_reserve_gib) { $spec.default_host_reserve_gib } else { 3.0 }
+}
+if ($Configure) {
+    if (!$TrialMinutes) { $TrialMinutes = Read-WholeNumber 'Minutes per trial' 2 1 20 }
+    if (!$Repeats) { $Repeats = Read-WholeNumber 'Repeats per condition' 1 1 10 }
+    if (!$ResourceList) { $ResourceList = Read-Host 'Comma-separated loads [none,cpu,memory,io]' }
+    if (!$ResourceList) { $ResourceList = 'none,cpu,memory,io' }
+    $minimum = if ($spec.image_kind -ceq 'server') { 2 } else { 4 }
+    if (!$GuestRamGiB) { $GuestRamGiB = Read-WholeNumber 'Guest RAM in GiB' $minimum $minimum 12 }
+    if (!$GuestVcpus) { $GuestVcpus = Read-WholeNumber 'Number of guest vCPUs' 2 2 8 }
+    if (!$LocalOnly) { $LocalOnly = (Read-Host 'Save locally only? [y/N]') -match '^(y|yes)$' }
+}
 $required = ($spec.disk_gib + 8) * 1GB
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($RunRoot))
 if ($target.RootDirectory.FullName -ieq $kitDrive -or $target.AvailableFreeSpace -lt $required) {
@@ -100,5 +133,11 @@ $launcher = Join-Path $checkout 'vmware\Run-AIOS-VM.ps1'
 $argsForLauncher = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$launcher,
     '-TemplateDirectory',(Join-Path $PSScriptRoot 'template'),'-RunRoot',$RunRoot,'-VMwareDirectory',$vmware)
 if ($LocalOnly) { $argsForLauncher += '-LocalOnly' }
+if ($TrialMinutes) { $argsForLauncher += @('-TrialMinutes', $TrialMinutes) }
+if ($ResourceList) { $argsForLauncher += @('-ResourceList', $ResourceList) }
+if ($Repeats) { $argsForLauncher += @('-Repeats', $Repeats) }
+if ($GuestRamGiB) { $argsForLauncher += @('-GuestRamGiB', $GuestRamGiB) }
+if ($GuestVcpus) { $argsForLauncher += @('-GuestVcpus', $GuestVcpus) }
+$argsForLauncher += @('-HostReserveGiB', $HostReserveGiB.ToString([Globalization.CultureInfo]::InvariantCulture))
 & $pwsh @argsForLauncher
 exit $LASTEXITCODE
