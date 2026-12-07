@@ -3,6 +3,7 @@
 param(
     [string]$RunRoot,
     [ValidateRange(1,20)][int]$TrialMinutes,
+    [ValidateRange(3,2400)][int]$RunMinutes,
     [string]$ResourceList,
     [ValidateRange(1,10)][int]$Repeats,
     [ValidateRange(2,12)][int]$GuestRamGiB,
@@ -78,10 +79,24 @@ if (!$HostReserveGiB) {
     $HostReserveGiB = if ($spec.default_host_reserve_gib) { $spec.default_host_reserve_gib } else { 3.0 }
 }
 if ($Configure) {
-    if (!$TrialMinutes) { $TrialMinutes = Read-WholeNumber 'Minutes per trial' 2 1 20 }
     if (!$Repeats) { $Repeats = Read-WholeNumber 'Repeats per condition' 1 1 10 }
     if (!$ResourceList) { $ResourceList = Read-Host 'Comma-separated loads [none,cpu,memory,io]' }
     if (!$ResourceList) { $ResourceList = 'none,cpu,memory,io' }
+    $loads = @($ResourceList.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Select-Object -Unique)
+    if (@($loads | Where-Object { $_ -notin @('none','cpu','memory','io') }).Count) {
+        throw 'Choose workload types from none,cpu,memory,io.'
+    }
+    if (!$TrialMinutes -and !$RunMinutes) {
+        $trials = $loads.Count * $Repeats * 3
+        do {
+            $mode = Read-Host 'Duration mode: T = total planned minutes, P = minutes per trial [P]'
+        } until (!$mode -or $mode -match '^[tp]$')
+        if ($mode -ieq 'T') {
+            $RunMinutes = Read-WholeNumber 'Total planned workload minutes' ($trials * 2) $trials ($trials * 20)
+        } else {
+            $TrialMinutes = Read-WholeNumber 'Minutes per trial' 2 1 20
+        }
+    }
     $minimum = if ($spec.image_kind -ceq 'server') { 2 } else { 4 }
     if (!$GuestRamGiB) { $GuestRamGiB = Read-WholeNumber 'Guest RAM in GiB' $minimum $minimum 12 }
     if (!$GuestVcpus) { $GuestVcpus = Read-WholeNumber 'Number of guest vCPUs' 2 2 8 }
@@ -134,6 +149,7 @@ $argsForLauncher = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$launcher,
     '-TemplateDirectory',(Join-Path $PSScriptRoot 'template'),'-RunRoot',$RunRoot,'-VMwareDirectory',$vmware)
 if ($LocalOnly) { $argsForLauncher += '-LocalOnly' }
 if ($TrialMinutes) { $argsForLauncher += @('-TrialMinutes', $TrialMinutes) }
+if ($RunMinutes) { $argsForLauncher += @('-RunMinutes', $RunMinutes) }
 if ($ResourceList) { $argsForLauncher += @('-ResourceList', $ResourceList) }
 if ($Repeats) { $argsForLauncher += @('-Repeats', $Repeats) }
 if ($GuestRamGiB) { $argsForLauncher += @('-GuestRamGiB', $GuestRamGiB) }
