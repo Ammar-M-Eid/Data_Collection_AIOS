@@ -68,7 +68,6 @@ $bundle = Join-Path $PSScriptRoot 'repo.bundle'
 foreach ($file in @($disk, $bundle, (Join-Path $PSScriptRoot 'template\template.json'))) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "USB kit is incomplete: $file is missing." }
 }
-$kitDrive = [IO.Path]::GetPathRoot($PSScriptRoot)
 if (!$RunRoot) { $RunRoot = Join-Path $env:LOCALAPPDATA 'AIOS-VMware' }
 $RunRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RunRoot)
 $spec = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'template\template.json') -Raw | ConvertFrom-Json
@@ -102,15 +101,28 @@ if ($Configure) {
     if (!$GuestVcpus) { $GuestVcpus = Read-WholeNumber 'Number of guest vCPUs' 2 2 8 }
     if (!$LocalOnly) { $LocalOnly = (Read-Host 'Save locally only? [y/N]') -match '^(y|yes)$' }
 }
+function Test-RunDrive([IO.DriveInfo]$Drive, [long]$RequiredBytes) {
+    if (!$Drive.IsReady -or $Drive.DriveType -ne [IO.DriveType]::Fixed -or $Drive.AvailableFreeSpace -lt $RequiredBytes) {
+        return $false
+    }
+    # Some USB SSDs report Fixed. Check their bus type when Windows exposes it.
+    try {
+        $disk = Get-Partition -DriveLetter $Drive.Name.Substring(0, 1) -ErrorAction Stop | Get-Disk -ErrorAction Stop
+    } catch {
+        return $true
+    }
+    return $disk.BusType -notcontains 'USB'
+}
+
 $required = ($spec.disk_gib + 8) * 1GB
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($RunRoot))
-if ($target.RootDirectory.FullName -ieq $kitDrive -or $target.AvailableFreeSpace -lt $required) {
-    $RunRoot = Read-Host "Enter a local PC folder on another drive with at least $($spec.disk_gib + 8) GiB free"
+if (!(Test-RunDrive $target $required)) {
+    $RunRoot = Read-Host "Enter a folder on an internal drive with at least $($spec.disk_gib + 8) GiB free"
     if ([string]::IsNullOrWhiteSpace($RunRoot)) { throw 'A local run folder is required.' }
     $RunRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RunRoot.Trim().Trim('"'))
     $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($RunRoot))
-    if ($target.RootDirectory.FullName -ieq $kitDrive -or $target.AvailableFreeSpace -lt $required) {
-        throw 'The selected location is on the kit drive or has insufficient storage.'
+    if (!(Test-RunDrive $target $required)) {
+        throw 'The selected location must be on an internal drive with enough free space.'
     }
 }
 
