@@ -361,6 +361,8 @@ def campaign(config, out):
         "schema": 1, "run_id": cfg["run_id"], "machine_id": cfg["machine_id"],
         "hardware": cfg["hardware"], "seed": cfg["seed"], "seconds": cfg["seconds"],
         "source_revision": cfg["source_revision"], "state": "running", "trials": [],
+        "image_kind": cfg.get("image_kind", "desktop"),
+        "host_reserve_gib": cfg.get("host_reserve_gib"),
     }
     manifest_path = out / "manifest.json"
     unavailable = manifest["inventory_unavailable"] = []
