@@ -14,6 +14,7 @@ param(
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1.5,6)][double]$HostReserveGiB = 3,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(2,8)][int]$GuestVcpus,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,20)][int]$TrialMinutes,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(3,2400)][int]$RunMinutes,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,10)][int]$Repeats = 1,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$BaselineSeconds = 30,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$LeadSeconds = 25,
@@ -169,11 +170,20 @@ if ($SmokeTest) {
     $LocalOnly = $true
     $ShowVM = $true
 }
-if ($TrialMinutes) {
+if ($TrialMinutes -and $RunMinutes) { throw 'Use either -TrialMinutes or -RunMinutes.' }
+if ($TrialMinutes -or $RunMinutes) {
     foreach ($phase in @('BaselineSeconds','LeadSeconds','ObserveSeconds','RecoverySeconds')) {
-        if ($PSBoundParameters.ContainsKey($phase)) { throw 'Use either -TrialMinutes or the individual phase durations.' }
+        if ($PSBoundParameters.ContainsKey($phase)) { throw 'Use a duration option or the individual phase durations.' }
     }
-    $nominalSeconds = $TrialMinutes * 60
+    if ($RunMinutes) {
+        $plannedTrials = @($Resources | Select-Object -Unique).Count * $Repeats * 3
+        $nominalSeconds = [int][math]::Floor($RunMinutes * 60 / $plannedTrials)
+        if ($nominalSeconds -lt 60 -or $nominalSeconds -gt 1200) {
+            throw "Choose $plannedTrials to $($plannedTrials * 20) total minutes for $plannedTrials trials."
+        }
+    } else {
+        $nominalSeconds = $TrialMinutes * 60
+    }
     $BaselineSeconds = [int][math]::Floor($nominalSeconds * 0.25)
     $LeadSeconds = [int][math]::Floor($nominalSeconds * 0.20)
     $ObserveSeconds = [int][math]::Floor($nominalSeconds * 0.35)
