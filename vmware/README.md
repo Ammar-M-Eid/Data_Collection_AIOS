@@ -2,6 +2,8 @@
 
 Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu from your Desktop ISO, records the guest during a randomized campaign, and uploads the resulting dataset to Ammar's fork.
 
+For offline deployment to several Windows PCs, use the [portable USB kit](USB.md).
+
 ## Run from Windows PowerShell
 
 Paste this one command into Windows PowerShell to set up the PC and run the short local smoke test:
