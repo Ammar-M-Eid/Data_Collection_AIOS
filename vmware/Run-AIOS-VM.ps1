@@ -409,6 +409,7 @@ function Write-VMX([bool]$Installer) {
     $extra = if ($Installer) {
         "sata0:1.fileName = `"VM-ONLY-autoinstall.iso`"`nsata0:1.deviceType = `"cdrom-image`""
     } else { '' }
+    # Use the PCI adapter because this VMX does not define PCIe root ports.
     Write-LF $vmx @"
 .encoding = "UTF-8"
 config.version = "8"
@@ -427,7 +428,7 @@ sata0:1.present = "$cd"
 $extra
 ethernet0.present = "TRUE"
 ethernet0.connectionType = "nat"
-ethernet0.virtualDev = "e1000e"
+ethernet0.virtualDev = "e1000"
 ethernet0.addressType = "generated"
 usb.present = "FALSE"
 sound.present = "FALSE"
