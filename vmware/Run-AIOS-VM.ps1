@@ -209,9 +209,13 @@ function Linux-Path([string]$Path) {
 $computer = Get-CimInstance Win32_ComputerSystem
 $os = Get-CimInstance Win32_OperatingSystem
 $cpuCap = [math]::Min(8, [math]::Floor($computer.NumberOfLogicalProcessors / 2))
-$ramCap = [math]::Min(12, [math]::Floor([math]::Min(
-    $computer.TotalPhysicalMemory / 2, ($os.FreePhysicalMemory * 1KB - 3GB)
-) / 1GB))
+$totalRamGiB = [double]$computer.TotalPhysicalMemory / 1GB
+$freeRamGiB = ([double]$os.FreePhysicalMemory * 1KB) / 1GB
+$ramCap = [int][math]::Floor([math]::Min(12.0, [math]::Min($totalRamGiB / 2.0, $freeRamGiB - 3.0)))
+if ($cpuCap -lt 2) { throw 'This run needs at least four logical host CPUs.' }
+if ($ramCap -lt 4) {
+    throw ('This PC has {0:N2} GiB of RAM available. A run needs 4 GiB assignable to the guest with 3 GiB left for Windows, so free at least 7 GiB and try again. The guest also uses at most half the installed RAM.' -f $freeRamGiB)
+}
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
 $diskChoices = if ($TemplateDirectory) {
     @($templateSpec.disk_gib | Where-Object { $drive.AvailableFreeSpace -ge ($_ * 1GB + 8GB) })
@@ -220,8 +224,9 @@ $diskChoices = if ($TemplateDirectory) {
     @($candidates | Where-Object { $drive.AvailableFreeSpace -ge ($_ * 1GB + (Get-Item -LiteralPath $iso).Length + 8GB) })
 }
 $diskChoices = @($diskChoices | Where-Object { $_ })
-if ($cpuCap -lt 2 -or $ramCap -lt 4 -or !$diskChoices.Count) {
-    throw 'Need at least 4 logical host CPUs, 4 GiB assignable guest RAM with 3 GiB free for Windows, and enough disk for the guest, setup files and 8 GiB reserve.'
+if (!$diskChoices.Count) {
+    $needed = if ($TemplateDirectory) { ($templateSpec.disk_gib + 8) * 1GB } else { 40GB + (Get-Item -LiteralPath $iso).Length }
+    throw ('The run drive {0} has {1:N2} GiB free and needs at least {2:N2} GiB. Choose a local run folder on a drive with more space.' -f $drive.Name, ($drive.AvailableFreeSpace / 1GB), ($needed / 1GB))
 }
 $rng = [Random]::new($Seed)
 $hardware = @{
