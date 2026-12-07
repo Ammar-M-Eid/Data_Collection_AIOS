@@ -82,13 +82,14 @@ fi
 repo=https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git
 cache=$(cygpath -a -u -- "${LOCALAPPDATA:?Windows LocalAppData is required}")
 checkout="$cache/AIOS/collector"
+checkout_windows=$(cygpath -a -w -- "$checkout")
 if [[ -d $checkout/.git ]]; then
-    remote=$(git -C "$checkout" remote get-url origin)
+    remote=$(git -C "$checkout_windows" remote get-url origin)
     [[ $remote == "$repo" ]] || fail "Unexpected Git remote at $checkout"
-    git -C "$checkout" pull --ff-only origin main
+    git -C "$checkout_windows" pull --ff-only origin main
 else
     mkdir -p -- "$(dirname "$checkout")"
-    git clone --single-branch --branch main -- "$repo" "$checkout"
+    git clone --single-branch --branch main -- "$repo" "$checkout_windows"
 fi
 
 launcher=$(cygpath -a -w -- "$checkout/vmware/Run-AIOS-VM.ps1")
