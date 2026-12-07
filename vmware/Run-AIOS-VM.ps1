@@ -9,11 +9,16 @@ param(
     [Parameter(ParameterSetName = 'Collect')][string]$VMwareDirectory = "${env:ProgramFiles(x86)}\VMware\VMware Workstation",
     [Parameter(ParameterSetName = 'Collect')][string]$WslDistribution,
     [Parameter(ParameterSetName = 'Collect')][ValidateSet('none','cpu','memory','io')][string[]]$Resources = @('none','cpu','memory','io'),
+    [Parameter(ParameterSetName = 'Collect')][string]$ResourceList,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(2,12)][int]$GuestRamGiB,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(1.5,6)][double]$HostReserveGiB = 3,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(2,8)][int]$GuestVcpus,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,20)][int]$TrialMinutes,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,10)][int]$Repeats = 1,
-    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,300)][int]$BaselineSeconds = 30,
-    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,300)][int]$LeadSeconds = 25,
-    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,300)][int]$ObserveSeconds = 35,
-    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,300)][int]$RecoverySeconds = 25,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$BaselineSeconds = 30,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$LeadSeconds = 25,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$ObserveSeconds = 35,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$RecoverySeconds = 25,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(10,180)][int]$InstallTimeoutMinutes = 75,
     [Parameter(ParameterSetName = 'Collect')][int]$Seed = (Get-Random),
     [Parameter(ParameterSetName = 'Collect')][switch]$CheckSetup,
@@ -148,14 +153,31 @@ if ($PSCmdlet.ParameterSetName -eq 'Publish') {
     return
 }
 
+if ($ResourceList) {
+    if ($PSBoundParameters.ContainsKey('Resources')) { throw 'Use either -Resources or -ResourceList.' }
+    $Resources = @($ResourceList.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Select-Object -Unique)
+    if (!$Resources.Count -or @($Resources | Where-Object { $_ -notin @('none','cpu','memory','io') }).Count) {
+        throw 'Choose resources from none,cpu,memory,io.'
+    }
+}
 if ($SmokeTest) {
-    if (!$PSBoundParameters.ContainsKey('Resources')) { $Resources = @('cpu') }
-    if (!$PSBoundParameters.ContainsKey('BaselineSeconds')) { $BaselineSeconds = 8 }
-    if (!$PSBoundParameters.ContainsKey('LeadSeconds')) { $LeadSeconds = 8 }
-    if (!$PSBoundParameters.ContainsKey('ObserveSeconds')) { $ObserveSeconds = 8 }
-    if (!$PSBoundParameters.ContainsKey('RecoverySeconds')) { $RecoverySeconds = 8 }
+    if (!$ResourceList -and !$PSBoundParameters.ContainsKey('Resources')) { $Resources = @('cpu') }
+    if (!$TrialMinutes -and !$PSBoundParameters.ContainsKey('BaselineSeconds')) { $BaselineSeconds = 8 }
+    if (!$TrialMinutes -and !$PSBoundParameters.ContainsKey('LeadSeconds')) { $LeadSeconds = 8 }
+    if (!$TrialMinutes -and !$PSBoundParameters.ContainsKey('ObserveSeconds')) { $ObserveSeconds = 8 }
+    if (!$TrialMinutes -and !$PSBoundParameters.ContainsKey('RecoverySeconds')) { $RecoverySeconds = 8 }
     $LocalOnly = $true
     $ShowVM = $true
+}
+if ($TrialMinutes) {
+    foreach ($phase in @('BaselineSeconds','LeadSeconds','ObserveSeconds','RecoverySeconds')) {
+        if ($PSBoundParameters.ContainsKey($phase)) { throw 'Use either -TrialMinutes or the individual phase durations.' }
+    }
+    $nominalSeconds = $TrialMinutes * 60
+    $BaselineSeconds = [int][math]::Floor($nominalSeconds * 0.25)
+    $LeadSeconds = [int][math]::Floor($nominalSeconds * 0.20)
+    $ObserveSeconds = [int][math]::Floor($nominalSeconds * 0.35)
+    $RecoverySeconds = $nominalSeconds - $BaselineSeconds - $LeadSeconds - $ObserveSeconds
 }
 if ($TemplateDirectory -and ($IsoPath -or $PrepareTemplate)) { throw 'Choose either a template directory or ISO setup.' }
 if (!$TemplateDirectory -and !$IsoPath) {
@@ -179,12 +201,18 @@ foreach ($file in @($vmrun, $vdisk)) {
 $git = (Get-Command git.exe).Source
 $base = Split-Path -Parent $PSScriptRoot
 $revision = (Invoke-Tool $git @('-C',$base,'rev-parse','HEAD')).Out
+$minimumRamGiB = 4
+$imageKind = 'desktop'
 if ($TemplateDirectory) {
     $template = (Resolve-Path -LiteralPath $TemplateDirectory).Path
     $templateDisk = Join-Path $template 'guest.vmdk'
     $templateSpec = Get-Content -LiteralPath (Join-Path $template 'template.json') -Raw | ConvertFrom-Json
     $compressed = [bool]$templateSpec.archive_sha256
     if ($compressed) { $templateDisk += '.gz' }
+    if ($templateSpec.image_kind -ceq 'server') {
+        $imageKind = 'server'
+        $minimumRamGiB = 2
+    }
     if ($templateSpec.schema -ne 1 -or $templateSpec.disk_gib -notin @(32,40,48) -or
         $templateSpec.source_revision -cne $revision -or !(Test-Path -LiteralPath $templateDisk -PathType Leaf)) {
         throw 'The template disk and metadata must come from this version of the bundled Git checkout.'
@@ -193,6 +221,10 @@ if ($TemplateDirectory) {
     $iso = (Resolve-Path -LiteralPath $IsoPath).Path
     if (!(Test-Path -LiteralPath $iso -PathType Leaf) -or [IO.Path]::GetExtension($iso) -ne '.iso' -or
         $iso -notmatch '^[A-Za-z]:\\') { throw 'Supply an Ubuntu Desktop amd64 ISO on a local Windows drive.' }
+    if ([IO.Path]::GetFileName($iso) -match 'live-server-amd64\.iso$') {
+        $imageKind = 'server'
+        $minimumRamGiB = 2
+    }
     $wsl = (Get-Command wsl.exe).Source
     $wslArgs = @(if ($WslDistribution) { '--distribution'; $WslDistribution }; '--exec')
     try {
@@ -211,10 +243,15 @@ $os = Get-CimInstance Win32_OperatingSystem
 $cpuCap = [math]::Min(8, [math]::Floor($computer.NumberOfLogicalProcessors / 2))
 $totalRamGiB = [double]$computer.TotalPhysicalMemory / 1GB
 $freeRamGiB = ([double]$os.FreePhysicalMemory * 1KB) / 1GB
-$ramCap = [int][math]::Floor([math]::Min(12.0, [math]::Min($totalRamGiB / 2.0, $freeRamGiB - 3.0)))
+$ramCap = [int][math]::Floor([math]::Min(12.0, [math]::Min($totalRamGiB / 2.0, $freeRamGiB - $HostReserveGiB)))
 if ($cpuCap -lt 2) { throw 'This run needs at least four logical host CPUs.' }
-if ($ramCap -lt 4) {
-    throw ('This PC has {0:N2} GiB of RAM available. A run needs 4 GiB assignable to the guest with 3 GiB left for Windows, so free at least 7 GiB and try again. The guest also uses at most half the installed RAM.' -f $freeRamGiB)
+if ($GuestVcpus -gt $cpuCap) { throw "This host can assign at most $cpuCap vCPUs. Choose a lower -GuestVcpus." }
+if (!$GuestRamGiB) { $requiredGuestRamGiB = $minimumRamGiB } else { $requiredGuestRamGiB = $GuestRamGiB }
+if ($requiredGuestRamGiB -lt $minimumRamGiB) {
+    throw "The $imageKind image requires a guest allocation of at least $minimumRamGiB GiB in this launcher."
+}
+if ($ramCap -lt $requiredGuestRamGiB) {
+    throw ('Available host RAM is {0:N2} GiB. This {1} run needs {2:N2} GiB available ({3} GiB guest plus {4} GiB host reserve). The guest is also capped at half of installed RAM.' -f $freeRamGiB, $imageKind, ($requiredGuestRamGiB + $HostReserveGiB), $requiredGuestRamGiB, $HostReserveGiB)
 }
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
 $diskChoices = if ($TemplateDirectory) {
@@ -230,8 +267,8 @@ if (!$diskChoices.Count) {
 }
 $rng = [Random]::new($Seed)
 $hardware = @{
-    vcpus = $rng.Next(2, $cpuCap + 1)
-    ram_gib = $rng.Next(4, $ramCap + 1)
+    vcpus = if ($GuestVcpus) { $GuestVcpus } else { $rng.Next(2, $cpuCap + 1) }
+    ram_gib = if ($GuestRamGiB) { $GuestRamGiB } else { $rng.Next($minimumRamGiB, $ramCap + 1) }
     disk_gib = $diskChoices[$rng.Next($diskChoices.Count)]
 }
 if ($CheckSetup) {
@@ -266,6 +303,7 @@ $seconds = @{ baseline = $BaselineSeconds; lead = $LeadSeconds; observe = $Obser
 $config = @{
     run_id = $id; machine_id = $machineId; hardware = $hardware; seed = $Seed
     source_revision = $revision; resources = $resources; repeats = $Repeats; seconds = $seconds
+    image_kind = $imageKind; host_reserve_gib = $HostReserveGiB
 }
 $runBudget = $resources.Count * $Repeats * 3 * ($BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds + 100) + 120
 $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
@@ -289,7 +327,7 @@ if ($TemplateDirectory) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'template_boot.py') -Destination $payload
         $guestEntry = '/usr/bin/python3 /opt/aios/template_boot.py'
         $accountSetup = "    - curtin in-target --target=/target -- /usr/sbin/usermod -G '' -L aios"
-        $runBudget = 24 * 3600
+        $runBudget = 48 * 3600
     }
     Write-LF $yaml @"
 autoinstall:
@@ -394,6 +432,11 @@ isolation.tools.dnd.disable = "TRUE"
 
 Write-Host "Campaign $id | $($hardware.vcpus) vCPUs, $($hardware.ram_gib) GiB RAM, $($hardware.disk_gib) GiB disk"
 Write-Host "Run folder $run"
+if (!$PrepareTemplate) {
+    $trialCount = $resources.Count * $Repeats * 3
+    $secondsPerTrial = $BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds
+    Write-Host "$trialCount trials at $secondsPerTrial seconds of planned phases each. Setup, cleanup, and upload add time."
+}
 try {
     if ($TemplateDirectory) {
         Write-Host 'Copying the USB template disk to this PC.'
@@ -444,6 +487,7 @@ try {
         if ($PrepareTemplate) {
             Write-LF (Join-Path $run 'template.json') (ConvertTo-Json @{
                 schema = 1; disk_gib = $hardware.disk_gib; source_revision = $revision
+                image_kind = $imageKind; default_host_reserve_gib = $HostReserveGiB
             })
             Write-Host "Template ready to validate: $run"
             return
