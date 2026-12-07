@@ -35,21 +35,23 @@ $dataBranch = 'aios-data'
 function Invoke-Tool {
     param(
         [string]$Exe, [string[]]$Arguments, [int]$Timeout = 60,
-        [switch]$AllowFailure, [switch]$QuietErrors, [string]$InputText
+        [switch]$AllowFailure, [switch]$QuietErrors, [switch]$NoCapture, [string]$InputText
     )
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
+    $start.RedirectStandardOutput = !$NoCapture
+    $start.RedirectStandardError = !$NoCapture
     $start.RedirectStandardInput = $PSBoundParameters.ContainsKey('InputText')
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
     $start.StandardErrorEncoding = [Text.Encoding]::UTF8
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($start)
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$NoCapture) {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+        }
         if ($start.RedirectStandardInput) {
             $process.StandardInput.WriteLine($InputText)
             $process.StandardInput.Close()
@@ -60,8 +62,8 @@ function Invoke-Tool {
             if ($AllowFailure) { return @{ Code = -1; Out = ''; Err = "Timed out after $Timeout seconds" } }
             throw "$(Split-Path -Leaf $Exe) timed out after $Timeout seconds."
         }
-        $out = $stdout.GetAwaiter().GetResult().Trim()
-        $err = $stderr.GetAwaiter().GetResult().Trim()
+        $out = if ($NoCapture) { '' } else { $stdout.GetAwaiter().GetResult().Trim() }
+        $err = if ($NoCapture) { '' } else { $stderr.GetAwaiter().GetResult().Trim() }
         if ($process.ExitCode -ne 0 -and !$AllowFailure) {
             $details = if ($QuietErrors) { 'See the VMware console for guest status.' } else { "$out $err".Trim() }
             throw "$(Split-Path -Leaf $Exe) exited with code $($process.ExitCode). $details"
@@ -480,7 +482,7 @@ try {
         )) -Timeout 1800 | Out-Null
         Invoke-Tool $vdisk @('-c','-s',"$($hardware.disk_gib)GB",'-a','lsilogic','-t','0',$vmdk) -Timeout 180 | Out-Null
         Write-VMX $true
-        Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 | Out-Null
+        Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 -NoCapture | Out-Null
         Write-Host 'Installing Ubuntu and benchmark packages in the new virtual disk.'
         $install = [Diagnostics.Stopwatch]::StartNew()
         while ($true) {
@@ -504,7 +506,9 @@ try {
             return
         }
     }
-    Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 | Out-Null
+    # The VMware UI can inherit redirected pipes and keep them open after vmrun exits.
+    Write-Host 'Starting the collection VM.'
+    Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 -NoCapture | Out-Null
     Write-Host 'Collecting in Ubuntu. Completed trials are copied as they become available.'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $manifestFile = Join-Path $data 'manifest.json'
