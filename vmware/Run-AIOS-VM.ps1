@@ -74,7 +74,10 @@ function Publish-Run([string]$Data) {
     if ($manifest.run_id -cnotmatch '^\d{8}t\d{6}z-[a-f0-9]{12}$' -or !$manifest.trials.Count) {
         throw 'The manifest has no publishable campaign.'
     }
-    $repo = Join-Path $Data ('.publish-' + [guid]::NewGuid().ToString('N'))
+    # Keep Git's staging repository on the Windows profile drive. Collection
+    # data may live on a filesystem that does not record Windows ownership.
+    $stagingRoot = (Resolve-Path -LiteralPath $env:LOCALAPPDATA).Path
+    $repo = Join-Path $stagingRoot ('aios-publish-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $repo | Out-Null
     try {
         $runPath = "runs/$($manifest.run_id)"
@@ -130,8 +133,10 @@ function Publish-Run([string]$Data) {
         }
         Write-Host "Published https://github.com/Ammar-M-Eid/Data_Collection_AIOS/tree/$dataBranch/$runPath"
     } finally {
-        if ((Split-Path -Parent $repo) -eq $Data -and (Split-Path -Leaf $repo) -match '^\.publish-[a-f0-9]{32}$') {
-            Remove-Item -LiteralPath $repo -Recurse -Force
+        $resolvedRepo = (Resolve-Path -LiteralPath $repo).Path
+        if ((Split-Path -Parent $resolvedRepo) -eq $stagingRoot -and
+            (Split-Path -Leaf $resolvedRepo) -match '^aios-publish-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $resolvedRepo -Recurse -Force
         }
     }
 }
