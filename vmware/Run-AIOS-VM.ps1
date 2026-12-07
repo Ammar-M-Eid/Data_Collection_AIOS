@@ -2,6 +2,8 @@
 [CmdletBinding(DefaultParameterSetName = 'Collect')]
 param(
     [Parameter(ParameterSetName = 'Collect')][string]$IsoPath,
+    [Parameter(ParameterSetName = 'Collect')][switch]$PrepareTemplate,
+    [Parameter(ParameterSetName = 'Collect')][string]$TemplateDirectory,
     [Parameter(Mandatory, ParameterSetName = 'Publish')][string]$PublishRun,
     [Parameter(ParameterSetName = 'Collect')][string]$RunRoot = (Join-Path $env:LOCALAPPDATA 'AIOS-VMware'),
     [Parameter(ParameterSetName = 'Collect')][string]$VMwareDirectory = "${env:ProgramFiles(x86)}\VMware\VMware Workstation",
@@ -155,7 +157,8 @@ if ($SmokeTest) {
     $LocalOnly = $true
     $ShowVM = $true
 }
-if (!$IsoPath) {
+if ($TemplateDirectory -and ($IsoPath -or $PrepareTemplate)) { throw 'Choose either a template directory or ISO setup.' }
+if (!$TemplateDirectory -and !$IsoPath) {
     $isoName = 'ubuntu-26.10-desktop-amd64.iso'
     $folders = @((Get-Location).Path, (Split-Path -Parent $PSScriptRoot), (Join-Path $env:USERPROFILE 'Downloads'))
     $candidates = @($folders | ForEach-Object { Join-Path $_ $isoName } |
@@ -166,29 +169,38 @@ if (!$IsoPath) {
     }
     $IsoPath = $candidates[0]
 }
-$iso = (Resolve-Path -LiteralPath $IsoPath).Path
-if (!(Test-Path -LiteralPath $iso -PathType Leaf) -or [IO.Path]::GetExtension($iso) -ne '.iso') {
-    throw 'Supply the Ubuntu Desktop amd64 ISO file.'
-}
 $root = [IO.Path]::GetFullPath($RunRoot)
-if ($root -notmatch '^[A-Za-z]:\\' -or $iso -notmatch '^[A-Za-z]:\\') {
-    throw 'Use local Windows drive paths for the ISO and campaign directory.'
-}
+if ($root -notmatch '^[A-Za-z]:\\') { throw 'Use a local Windows drive for the run directory.' }
 $vmrun = Join-Path $VMwareDirectory 'vmrun.exe'
 $vdisk = Join-Path $VMwareDirectory 'vmware-vdiskmanager.exe'
 foreach ($file in @($vmrun, $vdisk)) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "VMware tool not found: $file" }
 }
-$wsl = (Get-Command wsl.exe).Source
-$wslArgs = @(if ($WslDistribution) { '--distribution'; $WslDistribution }; '--exec')
 $git = (Get-Command git.exe).Source
 $base = Split-Path -Parent $PSScriptRoot
 $revision = (Invoke-Tool $git @('-C',$base,'rev-parse','HEAD')).Out
-try {
-    Invoke-Tool $wsl ($wslArgs + @('xorriso','-version')) | Out-Null
-    Invoke-Tool $wsl ($wslArgs + @('openssl','version')) | Out-Null
-} catch {
-    throw "WSL needs a working Ubuntu distribution with xorriso and openssl. Install them with sudo apt install -y xorriso openssl. Use -WslDistribution if Ubuntu is not the default. $_"
+if ($TemplateDirectory) {
+    $template = (Resolve-Path -LiteralPath $TemplateDirectory).Path
+    $templateDisk = Join-Path $template 'guest.vmdk'
+    $templateSpec = Get-Content -LiteralPath (Join-Path $template 'template.json') -Raw | ConvertFrom-Json
+    $compressed = [bool]$templateSpec.archive_sha256
+    if ($compressed) { $templateDisk += '.gz' }
+    if ($templateSpec.schema -ne 1 -or $templateSpec.disk_gib -notin @(32,40,48) -or
+        $templateSpec.source_revision -cne $revision -or !(Test-Path -LiteralPath $templateDisk -PathType Leaf)) {
+        throw 'The template disk and metadata must come from this version of the bundled Git checkout.'
+    }
+} else {
+    $iso = (Resolve-Path -LiteralPath $IsoPath).Path
+    if (!(Test-Path -LiteralPath $iso -PathType Leaf) -or [IO.Path]::GetExtension($iso) -ne '.iso' -or
+        $iso -notmatch '^[A-Za-z]:\\') { throw 'Supply an Ubuntu Desktop amd64 ISO on a local Windows drive.' }
+    $wsl = (Get-Command wsl.exe).Source
+    $wslArgs = @(if ($WslDistribution) { '--distribution'; $WslDistribution }; '--exec')
+    try {
+        Invoke-Tool $wsl ($wslArgs + @('xorriso','-version')) | Out-Null
+        Invoke-Tool $wsl ($wslArgs + @('openssl','version')) | Out-Null
+    } catch {
+        throw "WSL requires a working Ubuntu distribution with xorriso and openssl. $_"
+    }
 }
 function Linux-Path([string]$Path) {
     (Invoke-Tool $wsl ($wslArgs + @('wslpath','-a','-u',$Path))).Out
@@ -201,9 +213,15 @@ $ramCap = [math]::Min(12, [math]::Floor([math]::Min(
     $computer.TotalPhysicalMemory / 2, ($os.FreePhysicalMemory * 1KB - 3GB)
 ) / 1GB))
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($root))
-$diskChoices = @(32, 40, 48 | Where-Object { $drive.AvailableFreeSpace -ge ($_ * 1GB + (Get-Item -LiteralPath $iso).Length + 8GB) })
+$diskChoices = if ($TemplateDirectory) {
+    @($templateSpec.disk_gib | Where-Object { $drive.AvailableFreeSpace -ge ($_ * 1GB + 8GB) })
+} else {
+    $candidates = if ($PrepareTemplate) { @(32) } else { @(32,40,48) }
+    @($candidates | Where-Object { $drive.AvailableFreeSpace -ge ($_ * 1GB + (Get-Item -LiteralPath $iso).Length + 8GB) })
+}
+$diskChoices = @($diskChoices | Where-Object { $_ })
 if ($cpuCap -lt 2 -or $ramCap -lt 4 -or !$diskChoices.Count) {
-    throw 'Need at least 4 logical host CPUs, 4 GiB assignable guest RAM with 3 GiB free for Windows, and enough disk for a 32 GiB guest, the ISO copy and 8 GiB reserve.'
+    throw 'Need at least 4 logical host CPUs, 4 GiB assignable guest RAM with 3 GiB free for Windows, and enough disk for the guest, setup files and 8 GiB reserve.'
 }
 $rng = [Random]::new($Seed)
 $hardware = @{
@@ -212,8 +230,10 @@ $hardware = @{
     disk_gib = $diskChoices[$rng.Next($diskChoices.Count)]
 }
 if ($CheckSetup) {
-    $isoLinux = Linux-Path $iso
-    Invoke-Tool $wsl ($wslArgs + @('xorriso','-abort_on','FAILURE','-indev',$isoLinux,'-ls','/casper/vmlinuz','/casper/initrd','--')) -Timeout 120 | Out-Null
+    if (!$TemplateDirectory) {
+        $isoLinux = Linux-Path $iso
+        Invoke-Tool $wsl ($wslArgs + @('xorriso','-abort_on','FAILURE','-indev',$isoLinux,'-ls','/casper/vmlinuz','/casper/initrd','--')) -Timeout 120 | Out-Null
+    }
     Invoke-Tool $vmrun @('-T','ws','list') | Out-Null
     Write-Host "Setup passed. Planned VM: $($hardware.vcpus) vCPUs, $($hardware.ram_gib) GiB RAM, $($hardware.disk_gib) GiB disk."
     return
@@ -242,17 +262,31 @@ $config = @{
     run_id = $id; machine_id = $machineId; hardware = $hardware; seed = $Seed
     source_revision = $revision; resources = $resources; repeats = $Repeats; seconds = $seconds
 }
-Write-LF (Join-Path $payload 'config.json') (ConvertTo-Json -InputObject $config -Depth 5)
-foreach ($name in @('system_collector.py','validate_system_data.py','workloads.py','cpu_runner.py')) {
-    Copy-Item -LiteralPath (Join-Path $base $name) -Destination $payload
-}
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'guest.py') -Destination $payload
 $runBudget = $resources.Count * $Repeats * 3 * ($BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds + 100) + 120
 $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
-$hash = (Invoke-Tool $wsl ($wslArgs + @('openssl','passwd','-6','-stdin')) -InputText $password).Out
-if (!$hash.StartsWith('$6$')) { throw 'Could not generate an Ubuntu guest password hash.' }
 $yaml = Join-Path $stage 'autoinstall.yaml'
-Write-LF $yaml @"
+$guestInfo = ''
+if ($TemplateDirectory) {
+    $packet = @{ config = $config; guest_password = $password }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject $packet -Depth 6)))
+    $guestInfo = "guestinfo.aios_run = `"$encoded`""
+} else {
+    Write-LF (Join-Path $payload 'config.json') (ConvertTo-Json -InputObject $config -Depth 5)
+    foreach ($name in @('system_collector.py','validate_system_data.py','workloads.py','cpu_runner.py')) {
+        Copy-Item -LiteralPath (Join-Path $base $name) -Destination $payload
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'guest.py') -Destination $payload
+    $hash = (Invoke-Tool $wsl ($wslArgs + @('openssl','passwd','-6','-stdin')) -InputText $password).Out
+    if (!$hash.StartsWith('$6$')) { throw 'Could not generate an Ubuntu guest password hash.' }
+    $guestEntry = '/usr/bin/python3 /opt/aios/guest.py /opt/aios/config.json /var/lib/aios-campaign'
+    $accountSetup = ''
+    if ($PrepareTemplate) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'template_boot.py') -Destination $payload
+        $guestEntry = '/usr/bin/python3 /opt/aios/template_boot.py'
+        $accountSetup = "    - curtin in-target --target=/target -- /usr/sbin/usermod -G '' -L aios"
+        $runBudget = 24 * 3600
+    }
+    Write-LF $yaml @"
 autoinstall:
   version: 1
   refresh-installer:
@@ -280,8 +314,9 @@ autoinstall:
     - cp -r /cdrom/aios/. /target/opt/aios/
     - cp /target/opt/aios/aios-collector.service /target/etc/systemd/system/
     - curtin in-target --target=/target -- systemctl enable aios-collector.service
+$accountSetup
 "@
-Write-LF (Join-Path $payload 'aios-collector.service') @"
+    Write-LF (Join-Path $payload 'aios-collector.service') @"
 [Unit]
 Description=AIOS VMware collection
 Wants=network-online.target
@@ -290,7 +325,7 @@ ConditionPathExists=!/var/lib/aios-campaign/manifest.json
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/python3 /opt/aios/guest.py /opt/aios/config.json /var/lib/aios-campaign
+ExecStart=$guestEntry
 RuntimeMaxSec=$runBudget
 TimeoutStopSec=20
 UMask=0022
@@ -298,8 +333,8 @@ UMask=0022
 [Install]
 WantedBy=multi-user.target
 "@
-$grub = Join-Path $stage 'grub.cfg'
-Write-LF $grub @'
+    $grub = Join-Path $stage 'grub.cfg'
+    Write-LF $grub @'
 set default=0
 set timeout=1
 menuentry "Install Ubuntu for the AIOS collection VM" {
@@ -307,6 +342,7 @@ menuentry "Install Ubuntu for the AIOS collection VM" {
     initrd /casper/initrd
 }
 '@
+}
 $modified = Join-Path $run 'VM-ONLY-autoinstall.iso'
 $vmx = Join-Path $run 'AIOS.vmx'
 $vmdk = Join-Path $run 'guest.vmdk'
@@ -344,6 +380,7 @@ usb.present = "FALSE"
 sound.present = "FALSE"
 floppy0.present = "FALSE"
 mks.enable3d = "FALSE"
+$guestInfo
 isolation.tools.copy.disable = "TRUE"
 isolation.tools.paste.disable = "TRUE"
 isolation.tools.dnd.disable = "TRUE"
@@ -353,33 +390,60 @@ isolation.tools.dnd.disable = "TRUE"
 Write-Host "Campaign $id | $($hardware.vcpus) vCPUs, $($hardware.ram_gib) GiB RAM, $($hardware.disk_gib) GiB disk"
 Write-Host "Run folder $run"
 try {
-    Write-Host 'Preparing the VM installer from the supplied ISO.'
-    $sourceIso = Linux-Path $iso
-    $targetIso = Linux-Path $modified
-    Invoke-Tool $wsl ($wslArgs + @('xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-ls','/casper/vmlinuz','/casper/initrd','--')) -Timeout 120 | Out-Null
-    Invoke-Tool $wsl ($wslArgs + @(
-        'xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-outdev',$targetIso,
-        '-overwrite','on','-map',(Linux-Path $grub),'/boot/grub/grub.cfg',
-        '-map',(Linux-Path $yaml),'/autoinstall.yaml','-map',(Linux-Path $payload),'/aios',
-        '-boot_image','any','replay','-commit','-end'
-    )) -Timeout 1800 | Out-Null
-    Invoke-Tool $vdisk @('-c','-s',"$($hardware.disk_gib)GB",'-a','lsilogic','-t','0',$vmdk) -Timeout 180 | Out-Null
-    Write-VMX $true
-    Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 | Out-Null
-    Write-Host 'Installing Ubuntu and benchmark packages in the new virtual disk.'
-    $install = [Diagnostics.Stopwatch]::StartNew()
-    while ($true) {
-        $running = (Invoke-Tool $vmrun ($hostArgs + @('list'))).Out -split '\r?\n'
-        if ($running -notcontains $vmx) { break }
-        if ($install.Elapsed.TotalMinutes -gt $InstallTimeoutMinutes) { throw 'Ubuntu installation timed out. Inspect the VMware console.' }
-        Start-Sleep -Seconds 8
+    if ($TemplateDirectory) {
+        Write-Host 'Copying the USB template disk to this PC.'
+        if ($compressed) {
+            if ((Get-FileHash -LiteralPath $templateDisk).Hash -cne $templateSpec.archive_sha256) {
+                throw 'The compressed USB template failed its SHA-256 check.'
+            }
+            $source = [IO.File]::OpenRead($templateDisk)
+            try {
+                $archive = [IO.Compression.GZipStream]::new($source, [IO.Compression.CompressionMode]::Decompress, $true)
+                try {
+                    $targetDisk = [IO.File]::Open($vmdk, [IO.FileMode]::CreateNew)
+                    try { $archive.CopyTo($targetDisk, 1MB) } finally { $targetDisk.Dispose() }
+                } finally { $archive.Dispose() }
+            } finally { $source.Dispose() }
+        } else {
+            Copy-Item -LiteralPath $templateDisk -Destination $vmdk
+        }
+        Write-VMX $false
+    } else {
+        Write-Host 'Preparing the VM installer from the supplied ISO.'
+        $sourceIso = Linux-Path $iso
+        $targetIso = Linux-Path $modified
+        Invoke-Tool $wsl ($wslArgs + @('xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-ls','/casper/vmlinuz','/casper/initrd','--')) -Timeout 120 | Out-Null
+        Invoke-Tool $wsl ($wslArgs + @(
+            'xorriso','-abort_on','FAILURE','-indev',$sourceIso,'-outdev',$targetIso,
+            '-overwrite','on','-map',(Linux-Path $grub),'/boot/grub/grub.cfg',
+            '-map',(Linux-Path $yaml),'/autoinstall.yaml','-map',(Linux-Path $payload),'/aios',
+            '-boot_image','any','replay','-commit','-end'
+        )) -Timeout 1800 | Out-Null
+        Invoke-Tool $vdisk @('-c','-s',"$($hardware.disk_gib)GB",'-a','lsilogic','-t','0',$vmdk) -Timeout 180 | Out-Null
+        Write-VMX $true
+        Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 | Out-Null
+        Write-Host 'Installing Ubuntu and benchmark packages in the new virtual disk.'
+        $install = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $running = (Invoke-Tool $vmrun ($hostArgs + @('list'))).Out -split '\r?\n'
+            if ($running -notcontains $vmx) { break }
+            if ($install.Elapsed.TotalMinutes -gt $InstallTimeoutMinutes) { throw 'Ubuntu installation timed out. Inspect the VMware console.' }
+            Start-Sleep -Seconds 8
+        }
+        # Preserve VMware-generated machine identity and NIC settings from the installer boot.
+        $vmxText = Get-Content -LiteralPath $vmx -Raw
+        $vmxText = $vmxText -replace '(?m)^sata0:1\.present\s*=.*$', 'sata0:1.present = "FALSE"'
+        $vmxText = $vmxText -replace '(?m)^sata0:1\.(fileName|deviceType)\s*=.*\r?\n?', ''
+        $vmxText = $vmxText -replace '(?m)^bios\.bootOrder\s*=.*$', 'bios.bootOrder = "hdd"'
+        Write-LF $vmx $vmxText
+        if ($PrepareTemplate) {
+            Write-LF (Join-Path $run 'template.json') (ConvertTo-Json @{
+                schema = 1; disk_gib = $hardware.disk_gib; source_revision = $revision
+            })
+            Write-Host "Template ready to validate: $run"
+            return
+        }
     }
-    # Preserve VMware-generated machine identity and NIC settings from the installer boot.
-    $vmxText = Get-Content -LiteralPath $vmx -Raw
-    $vmxText = $vmxText -replace '(?m)^sata0:1\.present\s*=.*$', 'sata0:1.present = "FALSE"'
-    $vmxText = $vmxText -replace '(?m)^sata0:1\.(fileName|deviceType)\s*=.*\r?\n?', ''
-    $vmxText = $vmxText -replace '(?m)^bios\.bootOrder\s*=.*$', 'bios.bootOrder = "hdd"'
-    Write-LF $vmx $vmxText
     Invoke-Tool $vmrun ($hostArgs + @('start',$vmx,$mode)) -Timeout 120 | Out-Null
     Write-Host 'Collecting in Ubuntu. Completed trials are copied as they become available.'
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -418,13 +482,26 @@ try {
         Start-Sleep -Seconds 8
     }
     Invoke-Tool $vmrun ($hostArgs + @('stop',$vmx,'soft')) -Timeout 90 -AllowFailure | Out-Null
-    if (!$LocalOnly -and $manifest.trials.Count) { Publish-Run $data }
+    if (!$LocalOnly -and $manifest.trials.Count) {
+        try { Publish-Run $data }
+        catch {
+            if (!$TemplateDirectory) { throw }
+            Write-Warning "Local data saved in $data. GitHub upload failed. Use -PublishRun to retry. $_"
+        }
+    }
     if ($manifest.state -ne 'complete') { throw "Collection ended with state $($manifest.state). Inspect $manifestFile." }
     Write-Host "Collection complete. Data saved in $data"
 } catch {
     Write-Warning "Campaign files are in $run. Completed downloads are in $data."
     throw
 } finally {
+    if ($TemplateDirectory -and (Test-Path -LiteralPath $vmx)) {
+        $running = Invoke-Tool $vmrun ($hostArgs + @('list')) -AllowFailure
+        if ($running.Code -eq 0 -and ($running.Out -split '\r?\n') -notcontains $vmx) {
+            $configuration = Get-Content -LiteralPath $vmx -Raw
+            Write-LF $vmx ($configuration -replace '(?mi)^guestinfo\.aios_run\s*=.*\r?\n?', '')
+        }
+    }
     # The ISO is only for first boot. Keep the stock ISO untouched.
     if (Test-Path -LiteralPath $yaml) { Remove-Item -LiteralPath $yaml -Force }
     if ((Test-Path -LiteralPath $vmx) -and (Get-Content -LiteralPath $vmx -Raw) -match '(?m)^sata0:1\.present\s*=\s*"FALSE"') {
