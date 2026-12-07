@@ -2,14 +2,27 @@
 
 Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu from your Desktop ISO, records the guest during a randomized campaign, and uploads the resulting dataset to Ammar's fork.
 
-## One-time setup
+## Run with Git Bash
+
+Open **Git Bash** on Windows and run:
+
+```bash
+curl -fsSL -o run-aios.sh https://raw.githubusercontent.com/Ammar-M-Eid/Data_Collection_AIOS/main/vmware/run-aios.sh
+bash run-aios.sh --smoke
+```
+
+Paste the Windows path to your Ubuntu Desktop ISO when prompted. Press Enter at the output prompt to use `AIOS-VMware` on the ISO's drive. The launcher selects an installed Ubuntu WSL distribution, installs `xorriso` and `openssl` in that distribution if needed, and clones or updates the public fork in your Windows profile. The PowerShell launcher then starts VMware, installs the Ubuntu guest, runs the trials, and copies the resulting archives to Windows. VMware Workstation, PowerShell 7.2+, Git for Windows, and an initialized Ubuntu WSL distribution are prerequisites.
+
+Use `bash run-aios.sh` for the full campaign with local output. Use `bash run-aios.sh --publish` to attempt an upload after collection using an existing Git Credential Manager login with write access. Public cloning works anonymously. GitHub requires authenticated write access to push. The Bash launcher disables interactive Git authentication and the trial archives stay on disk if upload fails.
+
+## PowerShell setup
 
 - Install VMware Workstation Pro 17 or newer, PowerShell 7.2 or newer, and Git for Windows. Enable hardware virtualization on the host.
 - Install an Ubuntu WSL distribution if needed. In that distribution, run `sudo apt update && sudo apt install -y xorriso openssl`. Windows uses WSL only to build the installer ISO.
 - Keep `ubuntu-26.10-desktop-amd64.iso` on a local Windows disk. The VM needs internet access through VMware NAT to install its packages.
 - For uploads, authenticate Git for Windows to GitHub and use an account with push access to `Ammar-M-Eid/Data_Collection_AIOS`. The fork is public. Use `-LocalOnly` for a private local run.
 
-## Run from PowerShell 7
+## Run directly from PowerShell 7
 
 ```powershell
 git clone --single-branch https://github.com/Ammar-M-Eid/Data_Collection_AIOS.git
