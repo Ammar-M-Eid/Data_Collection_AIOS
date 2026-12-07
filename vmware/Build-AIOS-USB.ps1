@@ -7,6 +7,9 @@ param(
     [Parameter(Mandatory)][string]$GitInstaller,
     [Parameter(Mandatory)][string]$PowerShellInstaller,
     [Parameter(Mandatory)][string]$VMwareInstaller,
+    [ValidateRange(2,12)][int]$GuestRamGiB,
+    [ValidateRange(1.5,6)][double]$HostReserveGiB = 3,
+    [ValidateRange(2,8)][int]$GuestVcpus,
     [string]$BuildRoot,
     [string]$WslDistribution,
     [string]$VMwareDirectory = "${env:ProgramFiles(x86)}\VMware\VMware Workstation"
@@ -74,6 +77,10 @@ $builds = Join-Path $build 'build'
 $checks = Join-Path $build 'validation'
 $runner = Join-Path $PSScriptRoot 'Run-AIOS-VM.ps1'
 $buildOptions = @{ IsoPath = $iso.FullName; RunRoot = $builds; VMwareDirectory = $VMwareDirectory }
+$buildOptions.HostReserveGiB = $HostReserveGiB
+$validationOptions = @{ HostReserveGiB = $HostReserveGiB }
+if ($GuestRamGiB) { $buildOptions.GuestRamGiB = $GuestRamGiB; $validationOptions.GuestRamGiB = $GuestRamGiB }
+if ($GuestVcpus) { $buildOptions.GuestVcpus = $GuestVcpus; $validationOptions.GuestVcpus = $GuestVcpus }
 if ($WslDistribution) { $buildOptions.WslDistribution = $WslDistribution }
 
 & $runner @buildOptions -PrepareTemplate -LocalOnly -ShowVM
@@ -103,7 +110,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not create the offline Git bundle.' }
 $actualBytes = $iso.Length + (Get-Item -LiteralPath $compressedDisk).Length + $gitSetup.Length + $psSetup.Length + $vmSetup.Length + (Get-Item -LiteralPath $repoBundle).Length + 1MB
 Write-Host ('Exact kit requirement with reserve: {0:N2} GiB. Destination free space: {1:N2} GiB.' -f ($actualBytes / 1GB), ($drive.AvailableFreeSpace / 1GB))
 if ($drive.AvailableFreeSpace -lt $actualBytes) { throw 'The compressed kit does not fit. The destination has not been changed.' }
-& $runner -TemplateDirectory $packageTemplate -RunRoot $checks -VMwareDirectory $VMwareDirectory -SmokeTest
+& $runner @validationOptions -TemplateDirectory $packageTemplate -RunRoot $checks -VMwareDirectory $VMwareDirectory -SmokeTest
 
 $staging = Join-Path $parent ('AIOS-USB-copying-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path @($staging,(Join-Path $staging 'installers'),(Join-Path $staging 'template')) | Out-Null
