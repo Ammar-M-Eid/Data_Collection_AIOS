@@ -2,6 +2,20 @@
 
 Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu from your Desktop ISO, records the guest during a randomized campaign, and uploads the resulting dataset to Ammar's fork.
 
+## Run from Windows PowerShell
+
+Download the launcher and run the short local smoke test:
+
+```powershell
+$launcher = Join-Path $env:TEMP 'Start-AIOS.ps1'
+Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/Ammar-M-Eid/Data_Collection_AIOS/main/vmware/Start-AIOS.ps1' -OutFile $launcher
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher -SmokeTest
+```
+
+The entry point supports Windows PowerShell 5.1 and launches the collector with installed PowerShell 7.2 or newer. It asks for the ISO and defaults the output to the ISO drive. It prepares the installed Ubuntu WSL distribution, clones or updates Ammar's fork in your Windows profile, and starts the VMware workflow. You can pass `-IsoPath`, `-RunRoot`, or `-WslDistribution` to choose those settings directly.
+
+Omit `-SmokeTest` for the full local campaign. Use `-Publish` instead to attempt upload with existing Git credentials that have write access. The launcher does not prompt for GitHub login.
+
 ## Run with Git Bash
 
 Open **Git Bash** on Windows and run:
