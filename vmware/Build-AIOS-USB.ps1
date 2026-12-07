@@ -1,7 +1,8 @@
 #Requires -Version 7.2
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'USB')]
 param(
-    [Parameter(Mandatory)][string]$UsbDrive,
+    [Parameter(Mandatory, ParameterSetName = 'USB')][string]$UsbDrive,
+    [Parameter(Mandatory, ParameterSetName = 'Folder')][string]$DestinationDirectory,
     [Parameter(Mandatory)][string]$IsoPath,
     [Parameter(Mandatory)][string]$GitInstaller,
     [Parameter(Mandatory)][string]$PowerShellInstaller,
@@ -26,17 +27,25 @@ function Check-Installer([string]$Path, [string]$Publisher, [string]$Extension) 
 function Copy-Verified([string]$From, [string]$To) {
     Copy-Item -LiteralPath $From -Destination $To
     if ((Get-FileHash -LiteralPath $From).Hash -cne (Get-FileHash -LiteralPath $To).Hash) {
-        throw "USB copy verification failed for $To."
+        throw "Kit copy verification failed for $To."
     }
 }
 
-if ($UsbDrive -notmatch '^[A-Za-z]:\\?$') { throw 'Supply a USB drive letter, such as D:.' }
-$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot(($UsbDrive.TrimEnd('\') + '\')))
-if (!$drive.IsReady -or $drive.DriveFormat -notin @('NTFS','exFAT')) {
-    throw 'Supply an accessible NTFS or exFAT USB volume. The Ubuntu ISO exceeds the FAT32 file-size limit.'
+if ($PSCmdlet.ParameterSetName -eq 'USB') {
+    if ($UsbDrive -notmatch '^[A-Za-z]:\\?$') { throw 'Supply a USB drive letter, such as D:.' }
+    $target = Join-Path ($UsbDrive.TrimEnd('\') + '\') 'AIOS-USB'
+} else {
+    $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DestinationDirectory)
 }
-$target = Join-Path $drive.RootDirectory.FullName 'AIOS-USB'
-if (Test-Path -LiteralPath $target) { throw "A kit already exists at $target. Use another USB or temporarily rename that folder." }
+$parent = Split-Path -Parent $target
+if (!$parent -or !(Test-Path -LiteralPath $parent -PathType Container)) {
+    throw 'The destination parent folder must already exist.'
+}
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($target))
+if (!$drive.IsReady -or $drive.DriveFormat -notin @('NTFS','exFAT')) {
+    throw 'Supply an accessible NTFS or exFAT destination. The Ubuntu ISO exceeds the FAT32 file-size limit.'
+}
+if (Test-Path -LiteralPath $target) { throw "A kit already exists at $target. Choose a new folder." }
 
 $iso = Get-Item -LiteralPath $IsoPath
 if ($iso.PSIsContainer -or $iso.Extension -ne '.iso') { throw 'Supply an Ubuntu Desktop ISO.' }
@@ -44,9 +53,9 @@ $gitSetup = Check-Installer $GitInstaller 'Git for Windows|Schindelin' '.exe'
 $psSetup = Check-Installer $PowerShellInstaller 'Microsoft' '.msi'
 $vmSetup = Check-Installer $VMwareInstaller 'VMware|Broadcom' '.exe'
 $baseBytes = $iso.Length + $gitSetup.Length + $psSetup.Length + $vmSetup.Length
-Write-Host ('USB has {0:N1} GiB free. ISO and installers use {1:N1} GiB. The builder checks the exact VM size after preparation.' -f ($drive.AvailableFreeSpace / 1GB), ($baseBytes / 1GB))
+Write-Host ('Destination has {0:N1} GiB free. ISO and installers use {1:N1} GiB. The builder checks the exact VM size after preparation.' -f ($drive.AvailableFreeSpace / 1GB), ($baseBytes / 1GB))
 if ($drive.AvailableFreeSpace -lt $baseBytes) {
-    throw 'Not enough USB free space for the ISO and installers.'
+    throw 'Not enough destination space for the ISO and installers.'
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -57,7 +66,7 @@ if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Use a clean tracked checkout so t
 
 if (!$BuildRoot) { $BuildRoot = Join-Path ([IO.Path]::GetPathRoot($iso.FullName)) 'AIOS-USB-Build' }
 $BuildRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
-if ([IO.Path]::GetPathRoot($BuildRoot) -ieq $drive.RootDirectory.FullName) {
+if ($PSCmdlet.ParameterSetName -eq 'USB' -and [IO.Path]::GetPathRoot($BuildRoot) -ieq $drive.RootDirectory.FullName) {
     throw 'Use a local PC drive for the VM build and smoke test.'
 }
 $build = Join-Path $BuildRoot ([guid]::NewGuid().ToString('N'))
@@ -92,11 +101,11 @@ $repoBundle = Join-Path $build 'repo.bundle'
 & git -C $repo bundle create $repoBundle main
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the offline Git bundle.' }
 $actualBytes = $iso.Length + (Get-Item -LiteralPath $compressedDisk).Length + $gitSetup.Length + $psSetup.Length + $vmSetup.Length + (Get-Item -LiteralPath $repoBundle).Length + 1MB
-Write-Host ('Exact USB requirement with reserve: {0:N2} GiB. USB free space: {1:N2} GiB.' -f ($actualBytes / 1GB), ($drive.AvailableFreeSpace / 1GB))
-if ($drive.AvailableFreeSpace -lt $actualBytes) { throw 'The compressed kit does not fit. The USB has not been changed.' }
+Write-Host ('Exact kit requirement with reserve: {0:N2} GiB. Destination free space: {1:N2} GiB.' -f ($actualBytes / 1GB), ($drive.AvailableFreeSpace / 1GB))
+if ($drive.AvailableFreeSpace -lt $actualBytes) { throw 'The compressed kit does not fit. The destination has not been changed.' }
 & $runner -TemplateDirectory $packageTemplate -RunRoot $checks -VMwareDirectory $VMwareDirectory -SmokeTest
 
-$staging = Join-Path $drive.RootDirectory.FullName ('AIOS-USB-copying-' + [guid]::NewGuid().ToString('N'))
+$staging = Join-Path $parent ('AIOS-USB-copying-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path @($staging,(Join-Path $staging 'installers'),(Join-Path $staging 'template')) | Out-Null
 Copy-Verified $iso.FullName (Join-Path $staging $iso.Name)
 Copy-Verified $compressedDisk (Join-Path $staging 'template\guest.vmdk.gz')
@@ -108,6 +117,6 @@ Copy-Verified $vmSetup.FullName (Join-Path $staging 'installers\VMware.exe')
 foreach ($name in @('Run-AIOS.cmd','Run-USB.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $staging
 }
-Rename-Item -LiteralPath $staging -NewName 'AIOS-USB'
+Rename-Item -LiteralPath $staging -NewName (Split-Path -Leaf $target)
 Write-Host "Verified kit: $target"
 Write-Host 'Double-click Run-AIOS.cmd on each target Windows PC.'
