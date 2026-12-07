@@ -43,8 +43,10 @@ function Invoke-Tool {
     $start.RedirectStandardOutput = !$NoCapture
     $start.RedirectStandardError = !$NoCapture
     $start.RedirectStandardInput = $PSBoundParameters.ContainsKey('InputText')
-    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
-    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    if (!$NoCapture) {
+        $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+        $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    }
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($start)
     try {
