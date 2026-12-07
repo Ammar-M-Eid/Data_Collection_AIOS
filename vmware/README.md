@@ -4,17 +4,17 @@ Run the collector from a Windows PC. It creates a new VMware VM, installs Ubuntu
 
 ## Run from Windows PowerShell
 
-Download the launcher and run the short local smoke test:
+Paste this one command into Windows PowerShell to set up the PC and run the short local smoke test:
 
 ```powershell
-$launcher = Join-Path $env:TEMP 'Start-AIOS.ps1'
-Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/Ammar-M-Eid/Data_Collection_AIOS/main/vmware/Start-AIOS.ps1' -OutFile $launcher
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher -SmokeTest
+& { $launcher = Join-Path $env:TEMP 'Start-AIOS.ps1'; Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/Ammar-M-Eid/Data_Collection_AIOS/main/vmware/Start-AIOS.ps1' -OutFile $launcher -ErrorAction Stop; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $launcher -SmokeTest }
 ```
 
-The entry point supports Windows PowerShell 5.1 and launches the collector with installed PowerShell 7.2 or newer. It asks for the ISO and defaults the output to the ISO drive. It prepares the installed Ubuntu WSL distribution, clones or updates Ammar's fork in your Windows profile, and starts the VMware workflow. You can pass `-IsoPath`, `-RunRoot`, or `-WslDistribution` to choose those settings directly.
+The launcher asks for the Ubuntu Desktop ISO and output folder. It uses WinGet to install missing Git and PowerShell, provisions Ubuntu in WSL with `xorriso` and `openssl`, and clones the fork. It checks for VMware Workstation Pro and launches its signed installer if needed. If VMware is missing, download the Windows installer from Broadcom when prompted, then paste its path. Broadcom handles sign-in and license review. You can supply the installer ahead of time with `-VMwareInstaller`.
 
-Omit `-SmokeTest` for the full local campaign. Use `-Publish` instead to attempt upload with existing Git credentials that have write access. The launcher does not prompt for GitHub login.
+Approve Windows elevation if prompted, and finish any first-launch Ubuntu account setup in its console. If Windows needs a restart during setup, the launcher registers a one-time continuation for your next sign-in. It leaves the restart to you. Once setup is complete, it starts VMware and collects the data automatically.
+
+Omit `-SmokeTest` for the full local campaign or use `-Publish` to attempt upload with existing Git credentials. You can pass `-IsoPath`, `-RunRoot`, or `-WslDistribution` to choose those settings directly.
 
 ## Run with Git Bash
 
