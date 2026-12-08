@@ -67,6 +67,8 @@ Campaign files stay in the run directory. If Ubuntu installation stalls, open th
 
 ## What the measurements mean
 
+The [training export](TRAINING.md) produces a model-input CSV, a target CSV, and a trial index from the saved run. The Windows runner creates it locally, and the exporter also works on saved raw campaigns.
+
 Open the [sample deadlock trial](examples/deadlock-trial/) for an example telemetry CSV, matching labels, guest hardware and service endpoints, and a walkthrough of how to align them for training.
 
 The experiment crosses the same three lock conditions with no injected load, CPU load, bounded memory pressure, and direct disk I/O. It shuffles the combinations for each run and jitters the timing before the workload and probe. A trial records a quiet baseline, workload lead-in, a lock observation window, and recovery. Condition labels are grounded in the probe's actual lock events.

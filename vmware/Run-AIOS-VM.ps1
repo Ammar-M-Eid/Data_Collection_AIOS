@@ -561,6 +561,10 @@ try {
     Write-Warning "Campaign files are in $run. Completed downloads are in $data."
     throw
 } finally {
+    if (!$PrepareTemplate -and (Test-Path -LiteralPath (Join-Path $data 'manifest.json') -PathType Leaf)) {
+        try { & (Join-Path $PSScriptRoot 'Export-AIOS-Training.ps1') -DataDirectory $data }
+        catch { Write-Warning "Training export failed. The raw collection is in $data. $_" }
+    }
     if ($TemplateDirectory -and (Test-Path -LiteralPath $vmx)) {
         $running = Invoke-Tool $vmrun ($hostArgs + @('list')) -AllowFailure
         if ($running.Code -eq 0 -and ($running.Out -split '\r?\n') -notcontains $vmx) {
