@@ -6,6 +6,8 @@ param(
     [ValidateRange(3,2400)][int]$RunMinutes,
     [string]$ResourceList,
     [ValidateRange(1,10)][int]$Repeats,
+    [ValidateRange(1,10)][int]$DeadlockRepeats,
+    [ValidateSet('balanced','strong')][string]$PressureProfile,
     [ValidateRange(2,12)][int]$GuestRamGiB,
     [ValidateRange(2,8)][int]$GuestVcpus,
     [ValidateRange(1.5,6)][double]$HostReserveGiB,
@@ -78,15 +80,26 @@ if (!$HostReserveGiB) {
     $HostReserveGiB = if ($spec.default_host_reserve_gib) { $spec.default_host_reserve_gib } else { 3.0 }
 }
 if ($Configure) {
-    if (!$Repeats) { $Repeats = Read-WholeNumber 'Repeats per condition' 1 1 10 }
+    if (!$PSBoundParameters.ContainsKey('RunRoot')) {
+        $destination = Read-Host "Data destination on this PC [$RunRoot]"
+        if (![string]::IsNullOrWhiteSpace($destination)) {
+            $RunRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($destination.Trim().Trim('"'))
+        }
+    }
+    if (!$Repeats) { $Repeats = Read-WholeNumber 'Control and stall trials per workload' 1 1 10 }
+    if (!$DeadlockRepeats) { $DeadlockRepeats = Read-WholeNumber 'Deadlock trials per workload' 3 1 10 }
     if (!$ResourceList) { $ResourceList = Read-Host 'Comma-separated loads [none,cpu,memory,io]' }
     if (!$ResourceList) { $ResourceList = 'none,cpu,memory,io' }
     $loads = @($ResourceList.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Select-Object -Unique)
     if (@($loads | Where-Object { $_ -notin @('none','cpu','memory','io') }).Count) {
         throw 'Choose workload types from none,cpu,memory,io.'
     }
+    if (!$PressureProfile) {
+        do { $profile = Read-Host 'Pressure profile: B = balanced, S = strong [B]' } until (!$profile -or $profile -match '^[bs]$')
+        $PressureProfile = if ($profile -ieq 'S') { 'strong' } else { 'balanced' }
+    }
     if (!$TrialMinutes -and !$RunMinutes) {
-        $trials = $loads.Count * $Repeats * 3
+        $trials = $loads.Count * (2 * $Repeats + $DeadlockRepeats)
         do {
             $mode = Read-Host 'Duration mode: T = total planned minutes, P = minutes per trial [P]'
         } until (!$mode -or $mode -match '^[tp]$')
@@ -151,7 +164,8 @@ $env:GCM_INTERACTIVE = 'Never'
 $checkout = Join-Path $env:LOCALAPPDATA ('AIOS\usb-' + $spec.source_revision)
 if (!(Test-Path -LiteralPath $checkout)) {
     New-Item -ItemType Directory -Path (Split-Path -Parent $checkout) -Force | Out-Null
-    & $git clone --branch main -- $bundle $checkout
+    $bundleBranch = if ($spec.bundle_branch) { $spec.bundle_branch } else { 'main' }
+    & $git clone --branch $bundleBranch -- $bundle $checkout
     if ($LASTEXITCODE -ne 0) { throw 'Could not restore the bundled repository.' }
 }
 $revision = & $git -C $checkout rev-parse HEAD
@@ -164,6 +178,8 @@ if ($TrialMinutes) { $argsForLauncher += @('-TrialMinutes', $TrialMinutes) }
 if ($RunMinutes) { $argsForLauncher += @('-RunMinutes', $RunMinutes) }
 if ($ResourceList) { $argsForLauncher += @('-ResourceList', $ResourceList) }
 if ($Repeats) { $argsForLauncher += @('-Repeats', $Repeats) }
+if ($DeadlockRepeats) { $argsForLauncher += @('-DeadlockRepeats', $DeadlockRepeats) }
+if ($PressureProfile) { $argsForLauncher += @('-PressureProfile', $PressureProfile) }
 if ($GuestRamGiB) { $argsForLauncher += @('-GuestRamGiB', $GuestRamGiB) }
 if ($GuestVcpus) { $argsForLauncher += @('-GuestVcpus', $GuestVcpus) }
 $argsForLauncher += @('-HostReserveGiB', $HostReserveGiB.ToString([Globalization.CultureInfo]::InvariantCulture))

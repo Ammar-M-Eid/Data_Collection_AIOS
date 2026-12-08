@@ -63,7 +63,7 @@ if ($drive.AvailableFreeSpace -lt $baseBytes) {
 
 $repo = Split-Path -Parent $PSScriptRoot
 $branch = & git -C $repo branch --show-current
-if ($LASTEXITCODE -ne 0 -or $branch -cne 'main') { throw 'Run the kit builder from a checkout of main.' }
+if ($LASTEXITCODE -ne 0 -or !$branch) { throw 'Run the kit builder from a named branch checkout.' }
 $changes = & git -C $repo status --porcelain --untracked-files=no
 if ($LASTEXITCODE -ne 0 -or $changes) { throw 'Use a clean tracked checkout so the template matches the repository copy.' }
 
@@ -102,10 +102,11 @@ try {
 } finally { $source.Dispose() }
 $metadata = Get-Content -LiteralPath (Join-Path $template.FullName 'template.json') -Raw | ConvertFrom-Json -AsHashtable
 $metadata.archive_sha256 = (Get-FileHash -LiteralPath $compressedDisk).Hash
+$metadata.bundle_branch = $branch
 $metadataPath = Join-Path $packageTemplate 'template.json'
 $metadata | ConvertTo-Json | Set-Content -LiteralPath $metadataPath -Encoding utf8NoBOM
 $repoBundle = Join-Path $build 'repo.bundle'
-& git -C $repo bundle create $repoBundle main
+& git -C $repo bundle create $repoBundle $branch
 if ($LASTEXITCODE -ne 0) { throw 'Could not create the offline Git bundle.' }
 $actualBytes = $iso.Length + (Get-Item -LiteralPath $compressedDisk).Length + $gitSetup.Length + $psSetup.Length + $vmSetup.Length + (Get-Item -LiteralPath $repoBundle).Length + 1MB
 Write-Host ('Exact kit requirement with reserve: {0:N2} GiB. Destination free space: {1:N2} GiB.' -f ($actualBytes / 1GB), ($drive.AvailableFreeSpace / 1GB))

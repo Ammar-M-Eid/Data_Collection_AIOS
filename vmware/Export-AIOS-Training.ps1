@@ -58,6 +58,69 @@ function Add-TableRows($Rows, $Columns, [string]$Path) {
     $Rows | Select-Object $Columns | Export-Csv -LiteralPath $Path -Append -Encoding utf8NoBOM
 }
 
+function Get-ProcValue([string]$Content, [string]$Key) {
+    $match = [regex]::Match($Content, "(?m)^${Key}:\s*(\d+)")
+    if ($match.Success) { return [long]$match.Groups[1].Value }
+}
+
+function Read-ProcessRows($Entry, $TargetsByTime, $Hardware, [long]$ProbePid) {
+    $stream = [IO.Compression.GZipStream]::new($Entry.Open(), [IO.Compression.CompressionMode]::Decompress)
+    $reader = [IO.StreamReader]::new($stream)
+    $previous = $null
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            $current = ConvertFrom-Json -InputObject $line -AsHashtable
+            $tick = [long]$current.monotonic_timestamp_ns
+            $label = $TargetsByTime[$tick]
+            $elapsed = if ($previous) { ($tick - [long]$previous.monotonic_timestamp_ns) / 1e9 } else { 0 }
+            if ($label -and $current.processes) {
+                foreach ($pidKey in $current.processes.Keys) {
+                    $proc = $current.processes[$pidKey]
+                    if (!$proc.stat -or $proc.stat.LastIndexOf(')') -lt 0) { continue }
+                    $stat = $proc.stat.Substring($proc.stat.LastIndexOf(')') + 1).Trim() -split '\s+'
+                    if ($stat.Count -lt 20) { continue }
+                    $procState = if ($label.lock_state -ceq 'normal' -or [long]$pidKey -eq $ProbePid) { $label.lock_state }
+                    $row = [ordered]@{
+                        run_id = $label.run_id; trial_id = $label.trial_id; sample_index = $label.sample_index
+                        pid = [long]$pidKey; process_start_ticks = [long]$stat[19]; system_lock_state = $label.lock_state
+                        process_lock_state = $procState; linux_state = $stat[0]; thread_count = [int]$stat[17]
+                        rss_kib = Get-ProcValue $proc.status 'VmRSS'
+                    }
+                    if ($proc.threads.Count) {
+                        $blocked = $sleeping = $futex = 0
+                        foreach ($thread in $proc.threads.Values) {
+                            if ($thread.stat -match '\) ([DS]) ') {
+                                if ($Matches[1] -ceq 'D') { $blocked++ } else { $sleeping++ }
+                            }
+                            if ($thread.wchan -match 'futex') { $futex++ }
+                        }
+                        $row.uninterruptible_threads = $blocked
+                        $row.sleeping_threads = $sleeping
+                        $row.futex_wait_threads = $futex
+                    }
+                    foreach ($name in $Hardware.Keys) { $row[$name] = $Hardware[$name] }
+                    if ($elapsed -gt 0 -and $elapsed -le 1.5 -and $previous.processes) {
+                        $old = $previous.processes[$pidKey]
+                        if ($old.stat -and $old.stat.LastIndexOf(')') -ge 0) {
+                            $prevStat = $old.stat.Substring($old.stat.LastIndexOf(')') + 1).Trim() -split '\s+'
+                            if ($prevStat.Count -ge 20 -and $prevStat[19] -eq $stat[19]) {
+                                $row.cpu_ticks_per_s = Get-Rate ([long]$stat[11] + [long]$stat[12]) ([long]$prevStat[11] + [long]$prevStat[12]) $elapsed
+                                $row.major_faults_per_s = Get-Rate ([long]$stat[9]) ([long]$prevStat[9]) $elapsed
+                                foreach ($measure in $processRates.Keys) {
+                                    $group, $field = $processRates[$measure]
+                                    $row[$measure] = Get-Rate (Get-ProcValue $proc.$group $field) (Get-ProcValue $old.$group $field) $elapsed
+                                }
+                            }
+                        }
+                    }
+                    [pscustomobject]$row
+                }
+            }
+            $previous = $current
+        }
+    } finally { $reader.Dispose() }
+}
+
 $resources = 'cpu', 'memory', 'io'
 $gauges = [ordered]@{
     cpu_busy_pct = 'cpu_busy_pct'; runnable_processes = 'procs_running'; blocked_processes = 'procs_blocked'
@@ -75,8 +138,29 @@ $forecastFields = foreach ($resource in $resources) { "${resource}_psi_some_next
 $keys = 'run_id', 'trial_id', 'sample_index'
 $featureColumns = $keys + @($gauges.Keys) + @($rates.Keys) + $diskFields + $psiFields
 $targetColumns = $keys + @('monotonic_timestamp_ns', 'phase', 'lock_state', 'psi_horizon_seconds') + $forecastFields
+$hardware = [ordered]@{
+    machine_id = $manifest.machine_id; guest_vcpus = $manifest.hardware.vcpus
+    guest_ram_gib = $manifest.hardware.ram_gib; guest_disk_gib = $manifest.hardware.disk_gib
+    guest_visible_ram_kib = $manifest.hardware_observed.mem_total_kib
+    guest_cpu_model = $manifest.hardware_observed.cpu_model
+    guest_architecture = $manifest.hardware_observed.architecture
+    guest_kernel = $manifest.hardware_observed.kernel_release
+}
+$resourceFeatures = @{
+    cpu = @('cpu_busy_pct','runnable_processes','blocked_processes','load_1m','context_switches_per_s','forks_per_s','cpu_psi_some_pct','cpu_psi_full_pct')
+    memory = @('memory_available_kib','memory_cached_kib','swap_free_kib','dirty_kib','writeback_kib','major_faults_per_s','swap_in_pages_per_s','swap_out_pages_per_s','memory_psi_some_pct','memory_psi_full_pct')
+    io = $diskFields + @('blocked_processes','dirty_kib','writeback_kib','io_psi_some_pct','io_psi_full_pct')
+}
+$processRates = [ordered]@{
+    read_bytes_per_s = 'io','read_bytes'; write_bytes_per_s = 'io','write_bytes'
+    voluntary_switches_per_s = 'status','voluntary_ctxt_switches'
+    involuntary_switches_per_s = 'status','nonvoluntary_ctxt_switches'
+}
+$processFeatures = @('linux_state','thread_count','rss_kib','uninterruptible_threads','sleeping_threads',
+    'futex_wait_threads','cpu_ticks_per_s','major_faults_per_s') + @($processRates.Keys)
+$processColumns = $keys + @('pid','process_start_ticks','system_lock_state','process_lock_state') + @($hardware.Keys) + $processFeatures
 $trialColumns = @('run_id','machine_id','trial_id','archive','intended_load','intended_condition','collection_status',
-    'pressure_signal','export_status','telemetry_rows','training_rows','normal_rows','stall_rows','deadlock_rows','detail')
+    'pressure_signal','export_status','telemetry_rows','training_rows','normal_rows','stall_rows','deadlock_rows','detail','process_rows','process_detail')
 $index = [Collections.Generic.List[object]]::new()
 $counts = @{ normal = 0; stall = 0; deadlock = 0 }
 $stage = New-Item -ItemType Directory -Path (Join-Path (Split-Path -Parent $output) ('.aios-training-' + [guid]::NewGuid().ToString('N')))
@@ -86,6 +170,20 @@ $trialFile = Join-Path $stage.FullName 'trials.csv'
 ($featureColumns -join ',') | Set-Content -LiteralPath $featureFile -Encoding utf8NoBOM
 ($targetColumns -join ',') | Set-Content -LiteralPath $targetFile -Encoding utf8NoBOM
 ($trialColumns -join ',') | Set-Content -LiteralPath $trialFile -Encoding utf8NoBOM
+$resourceOutput = @{}
+foreach ($resource in $resources) {
+    $systemColumns = $keys + @($hardware.Keys) + @('workload','lock_state') + $resourceFeatures[$resource]
+    $bucket = $resourceOutput[$resource] = @{
+        system_file = Join-Path $stage.FullName "${resource}_system.csv"
+        process_file = Join-Path $stage.FullName "${resource}_process.csv"
+        system_columns = $systemColumns
+        system_counts = @{ normal = 0; stall = 0; deadlock = 0 }
+        process_counts = @{ normal = 0; stall = 0; deadlock = 0; unlabeled = 0 }
+        trials = @{ normal = 0; stall = 0; deadlock = 0 }
+    }
+    ($systemColumns -join ',') | Set-Content -LiteralPath $bucket.system_file -Encoding utf8NoBOM
+    ($processColumns -join ',') | Set-Content -LiteralPath $bucket.process_file -Encoding utf8NoBOM
+}
 $disks = @($manifest.hardware_observed.block_devices | Where-Object type -eq 'disk' | ForEach-Object name)
 $seen = @{}
 
@@ -99,7 +197,7 @@ foreach ($entry in $manifest.trials) {
         run_id = $manifest.run_id; machine_id = $manifest.machine_id; trial_id = $trialId; archive = $entry.archive
         intended_load = $entry.resource; intended_condition = $entry.condition; collection_status = $entry.status
         pressure_signal = ''; export_status = 'excluded'; telemetry_rows = 0; training_rows = 0
-        normal_rows = 0; stall_rows = 0; deadlock_rows = 0; detail = ''
+        normal_rows = 0; stall_rows = 0; deadlock_rows = 0; detail = ''; process_rows = 0; process_detail = ''
     }
     try {
         $archivePath = Join-Path $data $entry.archive
@@ -245,22 +343,80 @@ foreach ($entry in $manifest.trials) {
         Add-TableRows $trialFeatures $featureColumns $featureFile
         Add-TableRows $trialTargets $targetColumns $targetFile
         foreach ($state in @('normal','stall','deadlock')) { $counts[$state] += $info["${state}_rows"] }
+        $destinations = if ($entry.resource -ceq 'none') { $resources } elseif ($entry.resource -cin $resources) { $entry.resource }
+        if ($destinations) {
+            $joined = for ($i = 0; $i -lt $trialFeatures.Count; $i++) {
+                $feature = $trialFeatures[$i]
+                $target = $trialTargets[$i]
+                foreach ($name in $hardware.Keys) { $feature | Add-Member -NotePropertyName $name -NotePropertyValue $hardware[$name] }
+                $feature | Add-Member -NotePropertyMembers @{workload = $entry.resource; lock_state = $target.lock_state}
+                $feature
+            }
+            $byTime = @{}
+            foreach ($target in $trialTargets) { $byTime[[long]$target.monotonic_timestamp_ns] = $target }
+            $processRows = @()
+            try {
+                $z = [IO.Compression.ZipFile]::OpenRead($archivePath)
+                try {
+                    $snapshots = @($z.Entries | Where-Object FullName -cmatch '^telemetry/system_[^/]+\.snapshots\.jsonl\.gz$')
+                    if ($snapshots.Count -ne 1) { throw 'Process snapshots unavailable.' }
+                    $processRows = @(Read-ProcessRows $snapshots[0] $byTime $hardware ([long]$p.pid))
+                    if (!$processRows.Count) { throw 'No process snapshots aligned with eligible system samples.' }
+                } finally { $z.Dispose() }
+            } catch { $info.process_detail = $_.Exception.Message }
+            $info.process_rows = $processRows.Count
+            $processTrialCounts = @{ normal = 0; stall = 0; deadlock = 0; unlabeled = 0 }
+            foreach ($procRow in $processRows) {
+                $label = if ($procRow.process_lock_state) { $procRow.process_lock_state } else { 'unlabeled' }
+                $processTrialCounts[$label]++
+            }
+            foreach ($resource in $destinations) {
+                $bucket = $resourceOutput[$resource]
+                Add-TableRows $joined $bucket.system_columns $bucket.system_file
+                if ($processRows.Count) { Add-TableRows $processRows $processColumns $bucket.process_file }
+                foreach ($state in @('normal','stall','deadlock')) {
+                    $n = $info["${state}_rows"]
+                    $bucket.system_counts[$state] += $n
+                    if ($n) { $bucket.trials[$state]++ }
+                }
+                foreach ($state in @('normal','stall','deadlock','unlabeled')) {
+                    $bucket.process_counts[$state] += $processTrialCounts[$state]
+                }
+            }
+        }
     }
     $index.Add([pscustomobject]$info)
 }
 
 $missing = @('normal','stall','deadlock').Where({ !$counts[$_] })
 $total = $counts.normal + $counts.stall + $counts.deadlock
+$hardwareInputs = 'guest_vcpus','guest_ram_gib','guest_disk_gib','guest_visible_ram_kib','guest_cpu_model','guest_architecture'
+$coverage = [ordered]@{}
+foreach ($resource in $resources) {
+    $bucket = $resourceOutput[$resource]
+    $coverage[$resource] = @{
+        system_file = "${resource}_system.csv"; process_file = "${resource}_process.csv"
+        system_input_columns = $resourceFeatures[$resource] + $hardwareInputs
+        process_input_columns = $processFeatures + $hardwareInputs
+        system_rows_by_class = $bucket.system_counts; contributing_trials_by_class = $bucket.trials
+        process_rows_by_class = $bucket.process_counts
+        missing_system_classes = @(@('normal','stall','deadlock').Where({ !$bucket.system_counts[$_] }))
+        missing_process_classes = @(@('normal','stall','deadlock').Where({ !$bucket.process_counts[$_] }))
+    }
+}
 if ($index.Count) { Add-TableRows $index $trialColumns $trialFile }
 [ordered]@{
-    schema = 1; run_id = $manifest.run_id; machine_id = $manifest.machine_id; source_revision = $manifest.source_revision
+    schema = 2; run_id = $manifest.run_id; machine_id = $manifest.machine_id; source_revision = $manifest.source_revision
     campaign_state = $manifest.state; raw_data_manifest = 'manifest.json'
+    pressure_profile = $manifest.pressure_profile
+    configured_repeats = $manifest.repeats; configured_deadlock_repeats = $manifest.deadlock_repeats
     configured_hardware = $manifest.hardware; observed_hardware = $manifest.hardware_observed
     sample_key = $keys; model_input_columns = @($featureColumns | Where-Object { $_ -notin $keys })
     lock_detection_target = 'lock_state'; psi_forecast_targets = $forecastFields
     included_trials = @($index | Where-Object export_status -eq 'included').Count
     excluded_trials = @($index | Where-Object export_status -eq 'excluded').Count
     training_rows = $total; lock_class_rows = $counts; absent_lock_classes = @($missing)
+    resource_datasets = $coverage; system_resource_target = 'lock_state'; process_target = 'process_lock_state'
     split_group = 'machine_id'; fallback_split_group = 'run_id'
     missing_value = 'empty cell'; gap_limit_seconds = 1.5; psi_target_horizon_seconds = @(5, 6.5)
 } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $stage.FullName 'dataset.json') -Encoding utf8NoBOM

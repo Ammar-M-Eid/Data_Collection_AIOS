@@ -204,27 +204,28 @@ def stop_process(process):
         process.wait(4)
 
 
-def start_workload(resource, work, seconds, unit, rng, log):
+def start_workload(resource, work, seconds, unit, rng, log, profile):
     if resource == "none":
         return None
     if resource == "cpu":
         command = cpu_command("/usr/bin/stress-ng", {
-            "workers": min(16, os.cpu_count() * 2), "load": rng.choice((85, 100)), "nice": 0,
+            "workers": min(16, os.cpu_count() * (3 if profile == "strong" else 2)),
+            "load": 100 if profile == "strong" else rng.choice((85, 100)), "nice": 0,
         }, seconds)
     elif resource == "io":
         command = fio_command("/usr/bin/fio", work, work.stat().st_size, {
             "pattern": "randrw", "bs": rng.choice(("4k", "64k")), "depth": 16, "jobs": 2,
-            "rate_mib": 32, "seed": rng.randrange(1, 2 ** 32),
+            "rate_mib": 48 if profile == "strong" else 32, "seed": rng.randrange(1, 2 ** 32),
         }, seconds)
     else:
         mem = read_pairs("/proc/meminfo")
         total = mem["MemTotal"] * 1024
         limit = min(total * 45 // 100, mem["MemAvailable"] * 1024 - total // 4)
-        high = limit * 65 // 100
+        high = limit * (55 if profile == "strong" else 65) // 100
         if high < 128 * MIB:
             raise RuntimeError("Insufficient guest memory headroom")
         command = [
-            "/usr/bin/systemd-run", "--quiet", "--wait", "--collect", f"--unit={unit}",
+            "/usr/bin/systemd-run", "--pipe", "--wait", "--collect", f"--unit={unit}",
             "-p", "User=aios", "-p", f"MemoryHigh={high}", "-p", f"MemoryMax={limit}",
             "-p", "MemorySwapMax=0", "-p", f"RuntimeMaxSec={seconds + 5}s",
             "/usr/bin/stress-ng", "--vm", "1", "--vm-bytes", str(limit * 85 // 100),
@@ -295,7 +296,8 @@ def trial(folder, cfg, resource, kind, rng, scratch, trial_id):
             wait_for(cfg["seconds"]["baseline"] + rng.randint(0, 5))
             events["load_start"] = stamp()
             workload = start_workload(resource, scratch, cfg["seconds"]["lead"] +
-                                      cfg["seconds"]["observe"] + 45, unit, rng, log)
+                                      cfg["seconds"]["observe"] + 45, unit, rng, log,
+                                      cfg.get("pressure_profile", "balanced"))
             wait_for(cfg["seconds"]["lead"] + rng.randint(0, 5))
             hold = cfg["seconds"]["observe"]
             child = subprocess.Popen(
@@ -363,6 +365,9 @@ def campaign(config, out):
         "source_revision": cfg["source_revision"], "state": "running", "trials": [],
         "image_kind": cfg.get("image_kind", "desktop"),
         "host_reserve_gib": cfg.get("host_reserve_gib"),
+        "repeats": cfg["repeats"],
+        "deadlock_repeats": cfg.get("deadlock_repeats", cfg["repeats"]),
+        "pressure_profile": cfg.get("pressure_profile", "balanced"),
     }
     manifest_path = out / "manifest.json"
     unavailable = manifest["inventory_unavailable"] = []
@@ -372,7 +377,16 @@ def campaign(config, out):
     snapshot = system_collector.snapshot
     system_collector.snapshot = lambda groups: thread_snapshot(snapshot, groups)
     rng = random.Random(cfg["seed"])
-    choices = [(r, k) for r in cfg["resources"] for k in ("control", "stall", "deadlock")] * cfg["repeats"]
+    choices = [
+        (resource, condition)
+        for resource in cfg["resources"]
+        for condition, repeats in (
+            ("control", manifest["repeats"]),
+            ("stall", manifest["repeats"]),
+            ("deadlock", manifest["deadlock_repeats"]),
+        )
+        for _ in range(repeats)
+    ]
     rng.shuffle(choices)
     scratch = out / "fio-scratch"
     try:

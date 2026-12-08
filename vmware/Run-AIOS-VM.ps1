@@ -16,6 +16,8 @@ param(
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,20)][int]$TrialMinutes,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(3,2400)][int]$RunMinutes,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,10)][int]$Repeats = 1,
+    [Parameter(ParameterSetName = 'Collect')][ValidateRange(1,10)][int]$DeadlockRepeats = 3,
+    [Parameter(ParameterSetName = 'Collect')][ValidateSet('balanced','strong')][string]$PressureProfile = 'balanced',
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$BaselineSeconds = 30,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$LeadSeconds = 25,
     [Parameter(ParameterSetName = 'Collect')][ValidateRange(5,600)][int]$ObserveSeconds = 35,
@@ -173,6 +175,7 @@ if ($SmokeTest) {
     if (!$TrialMinutes -and !$PSBoundParameters.ContainsKey('RecoverySeconds')) { $RecoverySeconds = 8 }
     $LocalOnly = $true
     $ShowVM = $true
+    if (!$PSBoundParameters.ContainsKey('DeadlockRepeats')) { $DeadlockRepeats = $Repeats }
 }
 if ($TrialMinutes -and $RunMinutes) { throw 'Use either -TrialMinutes or -RunMinutes.' }
 if ($TrialMinutes -or $RunMinutes) {
@@ -180,7 +183,7 @@ if ($TrialMinutes -or $RunMinutes) {
         if ($PSBoundParameters.ContainsKey($phase)) { throw 'Use a duration option or the individual phase durations.' }
     }
     if ($RunMinutes) {
-        $plannedTrials = @($Resources | Select-Object -Unique).Count * $Repeats * 3
+        $plannedTrials = @($Resources | Select-Object -Unique).Count * (2 * $Repeats + $DeadlockRepeats)
         $nominalSeconds = [int][math]::Floor($RunMinutes * 60 / $plannedTrials)
         if ($nominalSeconds -lt 60 -or $nominalSeconds -gt 1200) {
             throw "Choose $plannedTrials to $($plannedTrials * 20) total minutes for $plannedTrials trials."
@@ -316,10 +319,12 @@ $resources = @($Resources | Select-Object -Unique)
 $seconds = @{ baseline = $BaselineSeconds; lead = $LeadSeconds; observe = $ObserveSeconds; recovery = $RecoverySeconds }
 $config = @{
     run_id = $id; machine_id = $machineId; hardware = $hardware; seed = $Seed
-    source_revision = $revision; resources = $resources; repeats = $Repeats; seconds = $seconds
+    source_revision = $revision; resources = $resources; repeats = $Repeats; deadlock_repeats = $DeadlockRepeats
+    pressure_profile = $PressureProfile.ToLowerInvariant(); seconds = $seconds
     image_kind = $imageKind; host_reserve_gib = $HostReserveGiB
 }
-$runBudget = $resources.Count * $Repeats * 3 * ($BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds + 100) + 120
+$trialCount = $resources.Count * (2 * $Repeats + $DeadlockRepeats)
+$runBudget = $trialCount * ($BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds + 100) + 120
 $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
 $yaml = Join-Path $stage 'autoinstall.yaml'
 $guestInfo = ''
@@ -448,7 +453,6 @@ isolation.tools.dnd.disable = "TRUE"
 Write-Host "Campaign $id | $($hardware.vcpus) vCPUs, $($hardware.ram_gib) GiB RAM, $($hardware.disk_gib) GiB disk"
 Write-Host "Run folder $run"
 if (!$PrepareTemplate) {
-    $trialCount = $resources.Count * $Repeats * 3
     $secondsPerTrial = $BaselineSeconds + $LeadSeconds + $ObserveSeconds + $RecoverySeconds
     Write-Host "$trialCount trials at $secondsPerTrial seconds of planned phases each. Setup, cleanup, and upload add time."
 }
